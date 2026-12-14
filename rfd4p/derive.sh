@@ -20,7 +20,7 @@ python3 "$repo/tools/metal-extract-host.py" "$src/generate.cuh" "$build/rfd4p-ge
   --include=rfd4p/featurise/tables.inc --include=rfd4p/src/superpose.h --include=rfd4p/src/assign.h \
   --include=featurise/jsmath.h --include=featurise/jsnum.h --alias=lf::jsNumber \
   GenOut postprocess OutTables unpackString unpackDouble inferElement tokenAtomName OutNaming chainFromCode \
-  Insertion matchInsertedAtoms predictedInsertionMapping applyInsertion resolveInsertion alignToInputFrame \
+  Insertion matchInsertedAtoms tokenIsUnindexed predictedInsertionMapping applyInsertion resolveInsertion alignToInputFrame \
   chainName AtomRecord buildRecords jsToFixed cifAtomName cifCoord toCif pdbAtomField toPdb
 
 # 🔴 AND `metrics.h` IS TAKEN WHOLE, WITH ITS INCLUDES REPOINTED AND NOTHING ELSE. It is already CUDA-free, so

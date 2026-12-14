@@ -120,7 +120,7 @@ Design buildDesign(rfd4p::GenOut& g, const OutInput& in) {
   // Only the INDEXED tokens are written; an unindexed motif was grafted onto one of them.
   if (in.condIndex) {
     naming.emit.assign((size_t)n, 1);
-    for (int i = 0; i < n; ++i) naming.emit[i] = in.condIndex[(size_t)i * 37 + 1] != 0;
+    for (int i = 0; i < n; ++i) naming.emit[i] = !rfd4p::tokenIsUnindexed(in.condIndex, i);
   }
 
   Design out;
@@ -147,7 +147,7 @@ Design buildDesign(rfd4p::GenOut& g, const OutInput& in) {
           condIntCrd.empty() ? nullptr : condIntCrd.data(), emitted, naming);
       out.grafted = (int)ins.source.size();
       if (ins.source.empty()) {
-        for (int i = 0; i < n; ++i) out.unindexedUnplaced |= in.condIndex[(size_t)i * 37 + 1] == 0;
+        for (int i = 0; i < n; ++i) out.unindexedUnplaced |= rfd4p::tokenIsUnindexed(in.condIndex, i);
       }
       rfd4p::applyInsertion(g, n, ins, naming, in.resType, in.coords, condCoord.data(),
                             condIntCrd.empty() ? nullptr : condIntCrd.data(),
