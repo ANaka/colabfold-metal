@@ -398,7 +398,8 @@ static bool helicoRefused(const std::string& family) {
   return true;
 }
 
-// --defaults: cpp/featurise/run_defaults.h - each model's own package's recycles, samples and steps where unset
+// --defaults: cpp/featurise/run_defaults.h - each model's own package's recycles, samples and steps where unset, and
+// chai-1's second-order sampler
 static bool applyRunDefaults(const std::string& family, bool setR, bool setS, bool setSteps, Options& o) {
   lf::RunDefaults d;
   const std::string name = lf::weights::dialectNamed(family).t->name;
@@ -410,6 +411,7 @@ static bool applyRunDefaults(const std::string& family, bool setR, bool setS, bo
   if (!setR) o.recycles = d.recycles;
   if (!setS) o.samples = d.samples;
   if (!setSteps) o.steps = d.steps;
+  if (d.secondOrder) CHAI_SECOND_ORDER = true;     // chai-1: chai-lab's sampler is second order (two calls a step)
   return true;
 }
 

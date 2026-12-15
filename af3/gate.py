@@ -93,6 +93,19 @@ def run(name, model, inputs, fold, ref, codes=None):
     return got
 
 
+def run_defaults_rows():
+    """--defaults (cpp/featurise/run_defaults.h) has a row for every model cf-af3 fetches (fetch.h's list, through
+    tables.inc's aliases): a model without one is refused by --defaults, which a user reads as a broken flag (as in
+    colabfold-cuda's af3/gate.py)."""
+    feat = os.path.join(REPO, "cpp", "featurise")
+    fetch = open(os.path.join(feat, "fetch.h")).read()
+    models = re.findall(r'"([^"]+)"', re.search(r'static const std::vector<std::string> m = \{([^}]*)\}', fetch).group(1))
+    aliases = dict(re.findall(r'\{"([^"]+)", "([^"]+)"\}', re.search(r"familyAliases\(\).*", open(os.path.join(feat, "tables.inc")).read()).group(0)))
+    rows = set(re.findall(r'\{"([^"]+)", \{\d+, \d+, \d+(?:, \w+)?\}\}', open(os.path.join(feat, "run_defaults.h")).read()))
+    missing = [m for m in models if aliases.get(m, m) not in rows]
+    return None if not missing else "no --defaults row for " + ", ".join(missing)
+
+
 def main():
     write = "--write" in sys.argv
     only = next((a.split("=", 1)[1].split(",") for a in sys.argv if a.startswith("--only=")), None)
@@ -128,6 +141,10 @@ def main():
         line = (f"{name:22s} " + (f"{rmsd}pLDDT {got['plddt']:6.2f}  pTM {got['ptm']:>6s}  {extra}"
                                    f"{got['ms']:7.1f} ms  " if "error" not in got else "") + verdict + theirs)
         print(line, flush=True)
+    if not only or "defaults" in only:
+        problem = run_defaults_rows()
+        print(f"{'--defaults rows':22s} " + ("ok" if problem is None else "FAILED: " + problem), flush=True)
+        failed += problem is not None
     if write:
         json.dump(base, open(BASELINE, "w"), indent=1, sort_keys=True)
         print(f"wrote {BASELINE}")
