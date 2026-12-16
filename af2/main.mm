@@ -1,11 +1,12 @@
 // cf-af2 on Metal: AlphaFold 2 (monomer and multimer checkpoints, models 1-5) natively over cpp/featurise's input,
 // DeepMind's checkpoint as af3-any-model publishes it (alphafold2/<model>.<storage>.bin.zst) read through the weight walk.
 //
-//   cf-af2 <input dir> --bundle=<dir> [--out=fold.pdb] [--recycles=N] [--tolerance=A]
+//   cf-af2 <input dir> --weights=<dir> [--out=fold.pdb] [--recycles=N] [--tolerance=A]
 //   [--raw-confidences]
 #include "af2.h"
 #include "af2_weights.h"
 #include "host.h"
+#include "weights_dir.h"   // --weights=, and its old names rewritten
 #include "standalone_api.h"
 #include "ptm.h"   // (cpp/featurise/ptm.h: AF3's chain-level scores, every port's definition)
 #include <dirent.h>
@@ -416,12 +417,12 @@ int foldInput(const std::string& dir, const std::string& out, int recycles) {
 
 bool DETACH = false;
 int foldMain(int argc, char** argv) {
-  if (argc < 2) { fprintf(stderr, "usage: cf-af2 <input dir> --bundle=<dir> [--out=fold.pdb] [--recycles=N]\n"); return 1; }
+  if (argc < 2) { fprintf(stderr, "usage: cf-af2 <input dir> --weights=<dir> [--out=fold.pdb] [--recycles=N]\n"); return 1; }
   std::string bundleDir, out = "fold.pdb", serveDir;
   int recycles = -1; bool waitInput = false, profile = false;
   for (int i = 2; i < argc; ++i) {
     const char* a = argv[i];
-    if (!strncmp(a, "--bundle=", 9)) bundleDir = a + 9;
+    if (!strncmp(a, "--weights=", 10)) bundleDir = a + 10;   // af3-any-model's alphafold2/<model>
     else if (!strncmp(a, "--out=", 6)) out = a + 6;
     else if (!strncmp(a, "--recycles=", 11)) recycles = atoi(a + 11);
     else if (!strncmp(a, "--tolerance=", 12)) TOLERANCE = atof(a + 12);
@@ -439,21 +440,19 @@ int foldMain(int argc, char** argv) {
     else if (!strcmp(a, "--no-fp8")) {}                    // (Apple GPUs have no FP8: nothing to turn off)
     else if (!strcmp(a, "--mem")) setMemoryReport(true);
     else if (!strcmp(a, "--stages")) { fprintf(stderr, "Error: --stages: af2 on Metal has no stage timer (--profile times each kernel)\n"); return 1; }
-    else if (!strncmp(a, "--weights=", 10)) die("--weights (DeepMind's float32 export) is not read here: --bundle");
     else { fprintf(stderr, "unknown flag %s\n", a); return 1; }
   }
-  if (bundleDir.empty()) { fprintf(stderr, "--bundle=<dir>: a directory holding af3-any-model's alphafold2/<model>*.bin.zst\n"); return 1; }
+  if (bundleDir.empty()) { fprintf(stderr, "--weights=<dir>: a directory holding af3-any-model's alphafold2/<model>*.bin.zst\n"); return 1; }
+  if (lf::isFloat32ExportOrExit(bundleDir)) { fprintf(stderr, "%s is a float32 export: Metal reads af3-any-model's checkpoint\n", bundleDir.c_str()); return 1; }
   if (profile) setProfiling(true);
   double tStart = now();
   setSource("af2", PORT_SOURCE);
   {   // af3-any-model's alphafold2/<model>.bin.zst - DeepMind's arrays as published - through the weight walk
       // (cpp/featurise/af2_weights.h's af2BlobWeightLines; the residue tables come from the walk itself)
-    if (!access((bundleDir + "/manifest.json").c_str(), F_OK))       // (the loader refuses a directory with no blob)
-      die("%s is a LocalFold bundle, which is no longer read: af3-any-model's alphafold2/<model>*.bin.zst", bundleDir.c_str());
     lf::weights::Shapes S; S.shape = Model::bundleShapes(bundleDir);
     std::vector<std::string> lines = lf::weights::af2BlobWeightLines(S);
     // the Evoformer's, the templates', the structure module's and the heads' matrices decoded straight to float16
-    M.loadBundleWalk(bundleDir, lines, "", [](const std::string& n, size_t) {
+    M.loadBundleWalk(bundleDir, lines, [](const std::string& n, size_t) {
       auto ends = [&](const char* s) { size_t l = strlen(s); return n.size() >= l && !n.compare(n.size() - l, l, s); };
       if (!ends("/weights") && !ends("_w")) return false;
       if (ends("embedding2d/weights")) return false;
@@ -514,6 +513,7 @@ int foldMain(int argc, char** argv) {
 }  // namespace
 
 int main(int argc, char** argv) {
+  lf::canonicalWeightsArgs(argc, argv);   // (--bundle=, --int8=, --fold-bundle=, ...: the old names, cpp/featurise/weights_dir.h)
   if (argc == 2 && !strcmp(argv[1], "--specs-name")) { printf("%s\n", specsName("af2").c_str()); return 0; }
   if (argc < 2 || !strncmp(argv[1], "--", 2) || !strcmp(argv[1], "-h")) return lf::standalone::main("af2", argc, argv, foldMain);
   return foldMain(argc, argv);

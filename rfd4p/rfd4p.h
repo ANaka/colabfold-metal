@@ -9,7 +9,7 @@
 // for holding itself to the page's int5 bundle, and it is what makes a Mac with no 1.7 GB checkpoint able to gate.
 // 🔴 AND AN ORACLE WRITTEN OVER THE PAGE'S OLD int8 BUNDLE IS NOT OVER THESE WEIGHTS: af3-any-model's int8 is a different
 // coding of the same checkpoint (relative RMS 5.4e-3 against float32, the bundle's 4.6e-3). Write the oracle over
-// rfd4p.bin.zst (float32) and run --oracle with that directory as --bundle=, or the residual is the two codings.
+// rfd4p.bin.zst (float32) and run --oracle with that directory as --weights=, or the residual is the two codings.
 #pragma once
 #include "core.h"
 #include "kernels.h"

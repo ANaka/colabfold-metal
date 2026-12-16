@@ -448,7 +448,7 @@ float* buildTargetFeat() {
     if (M.has("batch.esmEmbeddings")) { esm = M.f("batch.esmEmbeddings"); E = (int)(M.len("batch.esmEmbeddings") / tokens); }
     else {
       if (!M.has("esm.ids")) die("chai-1 reads ESM2 embeddings: the input has neither them nor esm.ids");
-      if (!M.hasInt8("e/esm2/blocks/q/0/weights")) die("chai-1 reads ESM2: give --esm-bundle=<a directory holding af3-any-model's lm/esm2.bin.zst>");
+      if (!M.hasInt8("e/esm2/blocks/q/0/weights")) die("chai-1 reads ESM2: give --esm-weights=<a directory holding af3-any-model's lm/esm2.bin.zst>");
       esm = esmEmbeddings(tokens, E);
     }
     lin(esm, P + "esmWeights", feat, tokens, E, C, 1.f);

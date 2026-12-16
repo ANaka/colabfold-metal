@@ -1,20 +1,21 @@
 // BioEmu2 (microsoft/bioemu2, checkpoint bioemu2-preview) natively on Metal: the windowed atom encoder, the PairMixer
 // trunk (4 MSA layers, 48 triangle-multiplication blocks, 4 passes), the distogram, and the dual-stream denoiser under
-// its EDM sampler. cuda/bioemu2 is the reading; the weights are af3-any-model's int8 blob read as the page's bundle, or that bundle.
+// its EDM sampler. cuda/bioemu2 is the reading; the weights are af3-any-model's int8 blob, read in the page's layout.
 //
 //   cf-bioemu2 --job=<job.json> | --sequence=<SEQ> [--out=fold.pdb] [...]   the weights fetched, the input
 //       featurised in this process, the fold (cpp/featurise/standalone.h - every port's command line)
-//   cf-bioemu2 <input dir> (--weights=<af3am-bioemu2> | --bundle=<model-bioemu2-int5>) [--oracle=<dir>]
+//   cf-bioemu2 <input dir> --weights=<af3am-bioemu2> [--oracle=<dir>]
 //       [--out=fold.pdb] [--samples=5] [--steps=200] [--seed=N] [--step-scale=S] [--passes=4] [--f32|--exact] [--profile] [--mem]
 // <input dir> is cpp/featurise's bioemu2-featurise output; its mode (structure, equilibrium, propagation) is the input's.
 // --weights is af3-any-model's int8 blob - what fetch.h fetches, cuda/bioemu2 and the worker fold with - read as the
-// bundle (weights.mm); --bundle the page's int5 bundle, which --oracle's WebGPU dumps are made from.
+// page's layout (weights.mm). (LocalFold's int5 bundle, which --oracle's WebGPU dumps were made from, is no longer read.)
 //
 // --oracle=<dir>: tools/dump-bioemu2-webgpu.mjs's dump of webgpu/bioemu2 on the same bundle, and every stage held to it
 // - EACH FED THE ORACLE'S OWN INPUT (as tools/gpu/check-bioemu2-network.js holds webgpu/bioemu2 to the colab dumps), so a
 // residual is that stage's alone and a bug cannot hide behind, or be blamed on, an upstream one.
 #include "bioemu2.h"
 #include "standalone_api.h"
+#include "weights_dir.h"   // --weights=, and its old names rewritten
 #include <chrono>
 #include <cmath>
 #include <map>
@@ -263,6 +264,7 @@ bool samplerRefused(Opts& o) {
 int foldMain(int argc, char** argv);
 
 int main(int argc, char** argv) {
+  lf::canonicalWeightsArgs(argc, argv);   // (--bundle=, --int8=, --fold-bundle=, ...: the old names, cpp/featurise/weights_dir.h)
   if (argc == 2 && !strcmp(argv[1], "--specs-name")) { printf("%s\n", specsName("bioemu2").c_str()); return 0; }
   if (argc == 2 && !strncmp(argv[1], "--list-weights=", 15)) {     // (every tensor of a weights directory, and its shape)
     for (auto& [n, shape] : Model::bundleShapes(argv[1] + 15)) {
@@ -278,18 +280,16 @@ int main(int argc, char** argv) {
 
 int foldMain(int argc, char** argv) {
   if (argc < 2 || !strncmp(argv[1], "--", 2)) {
-    fprintf(stderr, "usage: cf-bioemu2 <input dir> --bundle=<model-bioemu2-int5> [--oracle=<dir>] [--out=fold.pdb]"
+    fprintf(stderr, "usage: cf-bioemu2 <input dir> --weights=<af3-any-model's bioemu2 dir> [--oracle=<dir>] [--out=fold.pdb]"
                     " [--samples=5] [--steps=200] [--seed=N] [--step-scale=S] [--passes=4] [--f32|--exact] [--profile] [--mem]\n");
     return 1;
   }
   Opts o; o.dir = argv[1];
-  std::string bundle, blob, compareWith, serveDir;
+  std::string blob, serveDir;
   bool waitInput = false, fast = false, exact = false;
   for (int i = 2; i < argc; ++i) {
     const char* a = argv[i];
-    if (!strncmp(a, "--bundle=", 9)) bundle = a + 9;
-    else if (!strncmp(a, "--weights=", 10)) blob = a + 10;
-    else if (!strncmp(a, "--compare-weights=", 18)) compareWith = a + 18;
+    if (!strncmp(a, "--weights=", 10)) blob = a + 10;
     else if (!strcmp(a, "--fast")) fast = true;             // (the standalone path's; the fast arm is the default here)
     else if (!strcmp(a, "--no-fp8")) {}                      // (no FP8 on an Apple GPU: the fast path is already without it)
     else if (!strncmp(a, "--wait-input", 12)) waitInput = true;   // (the featuriser still writing the input: standalone.h)
@@ -303,10 +303,7 @@ int foldMain(int argc, char** argv) {
     else { fprintf(stderr, "unknown flag %s\n", a); return 1; }
   }
   if (fast && exact) { fprintf(stderr, "--fast and --exact are the two precisions: give one\n"); return 1; }
-  if (bundle.empty() == blob.empty()) {
-    fprintf(stderr, "one of --weights=<af3-any-model's bioemu2 blob directory> or --bundle=<the int5 bundle's directory>\n");
-    return 1;
-  }
+  if (blob.empty()) { fprintf(stderr, "--weights=<af3-any-model's bioemu2 blob directory>\n"); return 1; }
   if (samplerRefused(o)) return 1;
   if (o.steps < 2) { fprintf(stderr, "BioEmu2 samples with at least 2 steps, got %d\n", o.steps); return 1; }
   if (o.profile) setProfiling(true);
@@ -321,9 +318,8 @@ int foldMain(int argc, char** argv) {
     if (name.find("msa_proj/weight") != std::string::npos) return false;
     return elements >= 4096 || (elements >= 1024 && name.find("proj_z/weight") != std::string::npos);
   };
-  if (!bundle.empty()) M.loadBundle(bundle, "w", asHalf);
-  else loadBlobAsBundle(blob, asHalf);
-  if (compareWith.empty()) prepareWeights();
+  loadBlobAsBundle(blob, asHalf);
+  prepareWeights();
   mt::sync();
   printf("weights up in %.2f s (%.2f GB)\n", now() - tStart, M.weightBytes() / 1e9);
   memReport("weights up");
@@ -350,34 +346,6 @@ int foldMain(int argc, char** argv) {
       if (access(failed.c_str(), F_OK) == 0) { fprintf(stderr, "bioemu2: the input's export failed\n"); return 1; }
       usleep(1000);
     }
-  }
-  if (!compareWith.empty()) {
-    // every tensor these weights give the port against another set's (the blob walked into the bundle's layout against
-    // the int5 bundle itself): a right layout differs by the two quantisations - a few percent - and a wrong one (a
-    // transpose missed, an interleave or the incoming triangle's swap undone) is uncorrelated, relRMS ~1.4
-    M.loadBundle(compareWith, "v");
-    mt::sync();
-    double worst = 0; std::string worstName; size_t n = 0, bad = 0;
-    for (auto& [name, shape] : Model::bundleShapes(compareWith)) {
-      const std::string w = "w/" + name, v = "v/" + name;
-      if (!M.has(w)) { printf("  MISSING %s\n", name.c_str()); ++bad; continue; }
-      if (M.len(w) != M.len(v)) { printf("  LENGTH %s %zu against %zu\n", name.c_str(), M.len(w), M.len(v)); ++bad; continue; }
-      const double r = relRms(M.hostF(w), M.hostF(v), M.len(v));
-      if (r > 0.1) { printf("  %-100s %.3e\n", name.c_str(), r); ++bad; }
-      if (r > worst) { worst = r; worstName = name; }
-      ++n;
-    }
-    printf("%zu tensors, %zu past 0.1, worst %.3e (%s)\n", n, bad, worst, worstName.c_str());
-    // the reshaped ones by name, and a NEGATIVE CONTROL - two different tensors of one shape - that must read ~1.4, or
-    // this comparison could not tell a wrong layout from a right one
-    for (const char* t : {"msa/0/triangleMultiplicationOutgoing/projection", "msa/0/triangleMultiplicationIncoming/projection",
-                          "pairmixer/47/triangleMultiplicationIncoming/gate", "pairmixer/5/triangleMultiplicationOutgoing/outputProjection",
-                          "pairmixer/5/pairTransition/transition1", "pairmixer/5/pairTransition/transition2"})
-      printf("  %-60s %.3e\n", t, relRms(M.hostF(std::string("w/") + t), M.hostF(std::string("v/") + t), M.len(std::string("v/") + t)));
-    const std::string a = "msa/0/triangleMultiplicationOutgoing/projection", b = "msa/0/triangleMultiplicationIncoming/projection";
-    printf("  negative control (%s against the bundle's incoming one) %.3e\n", a.c_str(),
-           relRms(M.hostF("w/" + a), M.hostF("v/" + b), M.len("v/" + b)));
-    return bad ? 1 : 0;
   }
   M.loadInput(o.dir);
   if (!o.oracle.empty()) M.loadInput(o.oracle);

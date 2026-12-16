@@ -39,7 +39,7 @@ concatenate them as before.
    in every tower read.
 3. Fold 5CAJ chain A from its sequence, `--fast --seed=0`, both ways:
    - `./cf-ef2 --model=ef2-fast --sequence=<5CAJ A> --out=b.pdb`, which fetches about 6.2 GB on first use;
-   - against the old local exports (`--fold-bundle=model-esmfold2-fast-f32 --esmc-bundle=model-esmc-6b-int8`),
+   - against the old local exports (`--weights=model-esmfold2-fast-f32 --esmc-weights=model-esmc-6b-int8`),
      wherever they still exist.
 
    On the A100, blob against export was 1.687 Å / pLDDT 92.26 against 1.688 / 92.27, atoms 0.015 Å apart on average.

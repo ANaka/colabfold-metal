@@ -1,6 +1,6 @@
-// A model's weights and an input, by name: page bundles (manifest.json and its shards) decoded on the device, and a
-// featurised input directory (model.idx / model.bin, cpp/featurise's). One namespace for both - a bundle's tensors
-// under its prefix ("f/...", "c/..."), the input's as they are named, metadata as "meta/<key>".
+// A model's weights and an input, by name: af3-any-model's blobs (<model>.bin.zst) decoded on the device, and a
+// featurised input directory (model.idx / model.bin, cpp/featurise's). One namespace for both - the weights under the
+// names a weight walk gives them ("f/...", "c/..."), the input's as they are named, metadata as "meta/<key>".
 #pragma once
 #include "core.h"
 #include <functional>
@@ -17,30 +17,15 @@ struct Tensor {
   int segment = -1;
   bool madeF32 = false;      // (a float32 copy made on demand from the float16 tensor)
   bool owned = false;        // (its own allocation: given back when it is retired)
-  bool swiglu = false;       // (decoded with its gate and up columns interleaved in blocks of 8 for gemmSwiglu)
 };
 class Model {
  public:
-  // a bundle under `prefix/`: every tensor decoded on the device, as float16 where asHalf(name, elements) says (no
-  // float32 copy is made of it), float32 otherwise; the manifest's trunk / languageModel numbers as meta/<key>
-  // resident(name, elements): that tensor stays as its CODES where they lie in the mapped shard, never decoded whole -
-  // expand() decodes it to float16 for one use (ESM-C 6B: 2.5-6.4 GB of codes, 12.3 GB as float16)
-  void loadBundle(const std::string& dir, const std::string& prefix,
-                  const std::function<bool(const std::string&, size_t)>& asHalf = nullptr,
-                  const std::function<bool(const std::string&, size_t)>& resident = nullptr,
-                  const std::function<bool(const std::string&)>& swiglu = nullptr);
-  bool isSwiglu(const std::string& name) const { return at(name).swiglu; }
-  bool isResident(const std::string& name) const { return codes.count(name) > 0; }
-  // a resident tensor decoded to float16 into `out` (its n elements, in the bundle's own layout)
-  void expand(const std::string& name, half* out);
-  size_t residentBytes() const { return residentHeld; }
-  // a bundle through a WEIGHT WALK (cpp/featurise's af2_weights.h / af3_weights.h): the port's own tensors as `lines`
-  // describe them - `b` a slice of a bundle tensor, `z` zeros, `c` literal values, `p` gathered parts (a strided view,
-  // a product, integers, ones), `m` metadata - and with `deltaDir` the bundle read as a delta model's base (its
-  // `addTo` tensors the base rounded to float16 plus the delta, `whole` the delta's, `absent` gone)
+  // a blob through a WEIGHT WALK (cpp/featurise's af2_weights.h / af3_weights.h, the ports' own): the port's tensors as
+  // `lines` describe them - `b` a slice of a record, `z` zeros, `c`/`I` literal values, `p` gathered parts (a strided
+  // view, a product, integers, ones), `m` metadata; asHalf(name, elements): that tensor as float16, else float32
   // `own(name)`: a tensor given an allocation of its own - one the port will read only through a derived form, so
   // retire() can give its bytes back at once
-  void loadBundleWalk(const std::string& dir, const std::vector<std::string>& lines, const std::string& deltaDir = "",
+  void loadBundleWalk(const std::string& dir, const std::vector<std::string>& lines,
                       const std::function<bool(const std::string&, size_t)>& asHalf = nullptr,
                       const std::function<bool(const std::string&)>& own = nullptr);
   // an af3-any-model blob under `prefix/`, its int8 matrices under `residentPrefix` kept RESIDENT as their codes - read
@@ -50,13 +35,11 @@ class Model {
   struct Int8Matrix { const uchar* codes; const uchar* scales; size_t rows; int cols, rowBlocks; };   // (scales: float32,
   bool hasInt8(const std::string& name) const { return int8s.count(name) > 0; }                         //  any alignment)
   const Int8Matrix& int8(const std::string& name) const;
-  // the tensors a bundle holds, by name and shape (a delta's absent ones gone): what a walk is worked out from
+  // the one <model>[.fp16|.int8].bin.zst a weights directory holds (refused, naming why, when it holds none or several)
+  static std::string blobPath(const std::string& dir);
+  // the records a blob holds, by name and shape: what a walk is worked out from
   // forWalk: and `__meta__/__convention__` (shape {1}) where a blob's record is 3 or more, which af3_weights.h's chai-1 walk reads
-  static std::map<std::string, std::vector<long long>> bundleShapes(const std::string& dir, const std::string& deltaDir = "",
-                                                                     bool forWalk = false);
-  // a bundle given back whole: its tensors (and their conversions), and every derived weight made from one of them (a
-  // derived key is "<what>:<tensor name>") - a model read once, ESMFold2's language model, in a process that folds once
-  void unloadBundle(const std::string& prefix);
+  static std::map<std::string, std::vector<long long>> bundleShapes(const std::string& dir, bool forWalk = false);
   // an input directory; unloadInput() forgets it
   void loadInput(const std::string& dir);
   void unloadInput();
@@ -98,19 +81,14 @@ class Model {
   // the float32 copies of half tensors made on demand: dropped (a stage that read them is done)
   void dropFloatCopies(const std::string& prefix);
   size_t weightBytes() const { return weightHeld; }
-  size_t bundleWeightBytes(const std::string& prefix) const;     // one loaded bundle's share of it (unloadBundle's count)
+  size_t bundleWeightBytes(const std::string& prefix) const;     // the share of it under one prefix
 
  private:
   const Tensor& at(const std::string& name) const;
   std::map<std::string, Tensor> t;
   struct Block { char* base = nullptr; size_t bytes = 0; };
   std::vector<Block> blocks;            // a weight walk's allocations, which compact() rebuilds without retired tensors
-  std::map<std::string, std::vector<void*>> bundleAllocs;     // loadBundle's allocations by prefix (unloadBundle)
   std::map<std::string, Int8Matrix> int8s;
-  struct Codes { const uchar* raw; DecodeEntry e; size_t bytes; };
-  std::map<std::string, Codes> codes;   // a bundle's resident tensors (loadBundle's `resident`)
-  std::map<std::string, std::vector<void*>> bundleMaps;    // the shards they are read from, mapped while the bundle is
-  size_t residentHeld = 0;
   std::vector<void*> residentMaps;      // (the shards the resident matrices are read from, mapped for the process)
   std::set<std::string> retired;
   std::map<std::string, double> metaV;

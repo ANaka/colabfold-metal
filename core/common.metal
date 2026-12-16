@@ -108,24 +108,15 @@ template <typename IX>
 inline float lf_decode_at(constant DecodeArgs& a, thread const DecodeEntry& d, IX i) {
   if (d.kind == 0) return lf_f32_at(a.raw + d.src + 4 * (ulong)i);
   if (d.kind == 1) return lf_half_at(a.raw + d.src + 2 * (ulong)i);
-  if (d.kind == 2) return (float)(char)a.raw[d.src + i] * lf_half_at(a.raw + d.scale + 2 * (ulong)(i / (IX)d.block));   // symmetric int8
   if (d.kind == 6) {             // an af3-any-model blob's int8: a float32 scale per channel of the last axis (`block` of
                                  // them) and per block of rows (`bits` blocks of the `zero` rows)
     IX row = i / (IX)d.block, col = i - row * (IX)d.block, g = (IX)((d.zero + d.bits - 1) / d.bits);
     float scale = lf_f32_at(a.raw + d.scale + 4 * (ulong)((row / g) * (IX)d.block + col));
     return (float)(char)a.raw[d.src + i] * scale;
   }
-  if (d.kind == 7) {             // bfloat16
-    uint h = (uint)a.raw[d.src + 2 * (ulong)i] | ((uint)a.raw[d.src + 2 * (ulong)i + 1] << 8);
-    return as_type<float>(h << 16);
-  }
-  IX g = i / (IX)d.block;
-  ulong bit = (ulong)i * d.bits, byte = bit >> 3;
-  uint sh = (uint)(bit & 7);
-  uint word = a.raw[d.src + byte];
-  if (sh + d.bits > 8) word |= (uint)a.raw[d.src + byte + 1] << 8;
-  uint code = (word >> sh) & ((1u << d.bits) - 1);
-  return fma((float)code, lf_half_at(a.raw + d.scale + 2 * (ulong)g), lf_half_at(a.raw + d.zero + 2 * (ulong)g));
+  // bfloat16 (kind 7: the host refuses every other dtype)
+  uint h = (uint)a.raw[d.src + 2 * (ulong)i] | ((uint)a.raw[d.src + 2 * (ulong)i + 1] << 8);
+  return as_type<float>(h << 16);
 }
 kernel void lf_decode(constant DecodeArgs& a [[buffer(0)]], uint3 tg [[threadgroup_position_in_grid]],
                       uint3 ng [[threadgroups_per_grid]], uint tid [[thread_index_in_threadgroup]]) {
@@ -134,20 +125,8 @@ kernel void lf_decode(constant DecodeArgs& a [[buffer(0)]], uint3 tg [[threadgro
   for (ulong o = (ulong)tg.x * 256 + tid; o < d.n; o += (ulong)ng.x * 256) {
     ulong i = d.first + o;
     float v = small ? lf_decode_at<uint>(a, d, (uint)i) : lf_decode_at<ulong>(a, d, i);
-    if (d.flags & 1) v = (float)(half)v;
-    ulong dstO = o;
-    if (d.pad) {
-      uint W = 2 * d.pad, r = lf_udiv((uint)o, W), col = (uint)o - r * W;
-      uint c = col >= d.pad ? col - d.pad : col;
-      dstO = (ulong)r * W + ((c & ~7u) << 1) + (col >= d.pad ? 8u : 0u) + (c & 7u);
-    }
-    if (d.out16) {
-      device half* p = (device half*)d.dst + dstO;
-      *p = (d.flags & 2) ? (half)((float)*p + v) : (half)v;
-    } else {
-      device float* p = (device float*)d.dst + dstO;
-      *p = (d.flags & 2) ? *p + v : v;
-    }
+    if (d.out16) ((device half*)d.dst)[o] = (half)v;
+    else ((device float*)d.dst)[o] = v;
   }
 }
 // a weight walk's parts: a grid row a part

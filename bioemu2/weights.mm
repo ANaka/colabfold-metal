@@ -10,7 +10,7 @@
 //     INTERLEAVED by channel where Boltz blocks them [a | b], and the INCOMING triangle's halves swapped (so AF3's
 //     incoming einsum computes Boltz's); the transition's fc1 and fc2 blocked into one [gate | value] transition1;
 //   * everything else as it is, under its own name.
-// Checked by name and shape against the int5 bundle's manifest: 1908 tensors either way, none missing, none extra.
+// Checked by name and shape against the int5 bundle's manifest when it was written: 1908 tensors either way.
 #include "bioemu2.h"
 #include <map>
 #include <sstream>
@@ -117,5 +117,5 @@ void loadBlobAsBundle(const std::string& dir, const std::function<bool(const std
       shapeLines(L, T + "transition2", {I, C});
     }
   }
-  M.loadBundleWalk(dir, L, "", asHalf);
+  M.loadBundleWalk(dir, L, asHalf);
 }
