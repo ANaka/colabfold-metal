@@ -1,6 +1,7 @@
 // Host pieces every native port's driver shares: a file written whole, the frames' superposition, and the resident
 // --serve mode the worker drives.
 #pragma once
+#include <cstdio>
 #include <functional>
 #include <string>
 #include <vector>
@@ -8,6 +9,12 @@
 namespace mt {
 // written to <path>.tmp and renamed into place: a reader never sees part of it
 void writeWhole(const std::string& path, const void* data, size_t bytes);
+// --save-distogram's file: a float32 NumPy .npy (format 1.0, the header padded to 64 bytes), streamed - opened at
+// <path>.tmp with its header, appended to, and renamed into place by closeNpy (cuda/af3's writeNpy, as a stream)
+FILE* openNpy(const std::string& path, const std::vector<size_t>& shape);
+void closeNpy(FILE* f, const std::string& path);
+// each row of `bins` logits replaced by its softmax, max-shifted with the sum in double (cuda/af3's --save-distogram)
+void softmaxRows(float* rows, size_t count, int bins);
 // the rotation taking `moving` onto `fixed` (both centred, xyz triples), Horn's quaternion
 void bestRotation(const std::vector<double>& moving, const std::vector<double>& fixed, double R[9]);
 // --serve=<dir>: stay up, the weights resident, folding each <id>.job dropped there (its first line the input directory,

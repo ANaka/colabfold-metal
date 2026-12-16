@@ -37,6 +37,7 @@ double TOLERANCE = 0;
 // `--raw-confidences`: the PAE head's logits and the unrounded pLDDT/PAE/pTM beside the PDB, for a refolding
 // oracle to reduce (cuda/rfd4p/src/oracle.h). Off by default: it is L x L x 64 floats on disk.
 bool RAW_CONF = false;
+bool SAVE_DISTOGRAM = false;   // --save-distogram: <stem>_distogram.npy, the head's probabilities, as cf-af3's
 
 void appendMatrix2(std::string& j, const float* m, int L) {
   j.reserve(j.size() + (size_t)L * L * 7 + 16);
@@ -149,6 +150,7 @@ int foldInput(const std::string& dir, const std::string& out, int recycles) {
   int extraBlocks = (int)dimW("evoformer/extra_msa_stack/msa_transition/transition1/weights", 0);
   int mainBlocks = (int)dimW("evoformer/evoformer_iteration/msa_transition/transition1/weights", 0);
   const bool distogram = M.has("w/distogram_head/half_logits/weights");
+  if (SAVE_DISTOGRAM && !distogram) { fprintf(stderr, "--save-distogram: this checkpoint has no distogram head\n"); return 1; }
   std::vector<int> aatype(M.hostI("aatype"), M.hostI("aatype") + L), ri(M.hostI("residue_index"), M.hostI("residue_index") + L),
                    asym(M.hostI("asym_id"), M.hostI("asym_id") + L);
   std::vector<float> seqMask(M.hostF("seq_mask"), M.hostF("seq_mask") + L);
@@ -343,6 +345,14 @@ int foldInput(const std::string& dir, const std::string& out, int recycles) {
       run1d("af2_symmetrise", pairs * 16, SymmetriseArgs{dh, dg, (uint)L, 64});
       run1d("af2_contact8", pairs, Contact8Args{dg, cp, pairs});
       contact = download(cp, pairs);
+      if (SAVE_DISTOGRAM && out != "/dev/null") {   // (L x L x 64, the softmax over the bins: cuda/af2's writeConfidences)
+        std::vector<float> p = download(dg, pairs * 64);
+        softmaxRows(p.data(), pairs, 64);
+        const std::string path = stem + "_distogram.npy";
+        FILE* f = openNpy(path, {(size_t)L, (size_t)L, (size_t)64});
+        if (fwrite(p.data(), sizeof(float), p.size(), f) != p.size()) die("cannot write %s", path.c_str());
+        closeNpy(f, path);
+      }
     }
     std::string j = "{\"atom_chain_ids\": [", values;
     bool firstAtom = true;
@@ -431,6 +441,7 @@ int foldMain(int argc, char** argv) {
     else if (!strncmp(a, "--wait-input", 12)) waitInput = true;
     else if (!strcmp(a, "--detach-output")) DETACH = true;
     else if (!strcmp(a, "--raw-confidences")) RAW_CONF = true;
+    else if (!strcmp(a, "--save-distogram")) SAVE_DISTOGRAM = true;
     else if (!strcmp(a, "--profile")) profile = true;
     else if (!strcmp(a, "--fast") || !strncmp(a, "--warm=", 7)) {}     // (--fast: the only path this port has)
     else if (!strcmp(a, "--exact")) {
@@ -476,16 +487,18 @@ int foldMain(int argc, char** argv) {
   if (!serveDir.empty()) {
     serveJobs("af2", serveDir, [&](const std::string& input, const std::vector<std::string>& flags) {
       std::string jobOut = "fold.pdb"; int jobRecycles = -1; double tol = TOLERANCE; FRAMES_DIR.clear();
+      const bool saveDistogram0 = SAVE_DISTOGRAM;
       for (auto& f : flags) {
         if (!f.compare(0, 6, "--out=")) jobOut = f.substr(6);
         else if (!f.compare(0, 11, "--recycles=")) jobRecycles = atoi(f.c_str() + 11);
         else if (!f.compare(0, 12, "--tolerance=")) TOLERANCE = atof(f.c_str() + 12);
         else if (!f.compare(0, 9, "--frames=")) FRAMES_DIR = f.substr(9);
+        else if (f == "--save-distogram") SAVE_DISTOGRAM = true;
       }
       M.loadInput(input);
       int code = foldInput(input, jobOut, jobRecycles);
       M.unloadInput();
-      TOLERANCE = tol;
+      TOLERANCE = tol; SAVE_DISTOGRAM = saveDistogram0;
       return code;
     });
     exit(0);

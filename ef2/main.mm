@@ -22,7 +22,7 @@ extern const char* PORT_SOURCE;
 namespace {
 // passes: the trunk's (0: the checkpoint's recycles + 1, else 4)
 struct Opts { std::string dir, out = "fold.pdb", frames; uint64_t seed = 0; SamplerSettings sampler; int passes = 0;
-              bool stepsGiven = false, profile = false; };
+              bool stepsGiven = false, profile = false, saveDistogram = false; };
 
 double ms(double since) { return (now() - since) * 1e3; }
 void mem(const char* at) {        // (--mem: core's memoryReport)
@@ -118,6 +118,11 @@ int foldInput(const Opts& o) {
   releaseScratch({"ftri.", "ftr.", "frec.", "eln.", "trunk.", "zi."});     // (eln.: the emitted norm, held through the sampler before)
   // the contact map, then the sampler
   std::vector<float> contacts = contactMap(z, T, C);
+  // --save-distogram: <stem>_distogram.npy, the head's probabilities - the file cf-af3 and cf-af2 write
+  if (o.saveDistogram && o.out != "/dev/null") {
+    std::string stem = o.out.size() > 4 && o.out.substr(o.out.size() - 4) == ".pdb" ? o.out.substr(0, o.out.size() - 4) : o.out;
+    saveDistogram(z, T, C, stem + "_distogram.npy");
+  }
   releaseScratch({"dg."});
   if (!o.frames.empty() && !contacts.empty()) {
     std::vector<unsigned char> bytes(contacts.size());
@@ -224,6 +229,7 @@ int foldMain(int argc, char** argv) {
     else if (!strcmp(a, "--defaults")) defaults = true;
     else if (msaDrawFlag(a)) {}                                  // --msa-draw=slot|native (trunk.mm)
     else if (!strcmp(a, "--profile")) o.profile = true;
+    else if (!strcmp(a, "--save-distogram")) o.saveDistogram = true;
     else if (!strcmp(a, "--mem")) setMemoryReport(true);
     else if (!strcmp(a, "--detach-output")) DETACH = true;
     else if (!strncmp(a, "--inputs-window=", 16)) { int w = atoi(a + 16); INPUTS_HALF_WINDOW = w > 0 ? w / 2 : 1 << 30; }
@@ -291,6 +297,7 @@ int foldMain(int argc, char** argv) {
         else if (!f.compare(0, 9, "--passes=")) { jobPasses = true; if (!passesFlag(f.c_str(), j.passes)) return 1; }
         else if (samplerFlag(f.c_str(), j.sampler, &badFlag)) {}
         else if (!f.compare(0, 9, "--frames=")) j.frames = f.substr(9);
+        else if (f == "--save-distogram") j.saveDistogram = true;
         else if (msaDrawFlag(f.c_str())) {}
       }
       if (badFlag) return 1;               // (the job fails; the server stays up)

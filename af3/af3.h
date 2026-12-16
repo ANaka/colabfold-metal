@@ -142,6 +142,8 @@ void freeTrunk(Trunk& t);
 void runTrunk(Trunk& t);
 // the distogram's logits [n * n * bins] (symmetrised), and the page's contact map [n * n] on the host
 void distogram(Trunk& t, float* logits);
+// --save-distogram: the distogram head's probabilities [n, n, bins] (the softmax over the bins) as <path>, a .npy
+void saveDistogram(Trunk& t, const std::string& path);
 std::vector<float> contactProbabilities(Trunk& t);
 std::vector<float> expectedDistances(Trunk& t);      // each pair's predicted distance (the early stop's measure)
 

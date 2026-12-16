@@ -57,7 +57,9 @@ others: its 300M sibling (`--model=ef2-fast-300m`), and biohub's released ESMFol
 2.1 releases with a retrained confidence head (`--model=ef2.1-fast`, `--model=ef2.1`).
 
 The binaries take the same flags as colabfold-cuda's (`--help` lists them) and write the same files: the structure,
-and AlphaFold 3's confidence files (pLDDT, PAE, PDE, pTM and ipTM, and the ranking score). Many AF3 folds: `./cf-af3 --batch=<file>`
+and AlphaFold 3's confidence files (pLDDT, PAE, PDE, pTM and ipTM, and the ranking score). `--save-distogram` on
+`cf-af3`, `cf-af2` and `cf-ef2` also writes `<stem>_distogram.npy`, the distogram head's probabilities (tokens x
+tokens x bins, float32), as AlphaFold 3's `--save_distogram` does. Many AF3 folds: `./cf-af3 --batch=<file>`
 folds every line (`<out.pdb> <input flags>`) in one process, and `./cf-af3 --serve=<dir>` keeps a model loaded for
 each `./cf-af3 --server=<dir> --job=...` to fold warm.
 

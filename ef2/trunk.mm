@@ -419,3 +419,21 @@ std::vector<float> contactMap(const float* z, int T, int C) {
   }
   return download(probs, P);
 }
+void saveDistogram(const float* z, int T, int C, const std::string& path) {
+  size_t P = (size_t)T * T;
+  int Bn = dimOf("f/distogram/weights", 1);
+  // contactMap's blocks of pair positions (z + z^T, the projection and its bias), each block's logits downloaded,
+  // turned into probabilities and appended: at most 64 MiB on the device and on the host (cuda/ef2's, streamed)
+  size_t per = std::max<size_t>(1, std::min(P, ((size_t)64 << 20) / std::max(C, Bn) / 4));
+  float* zs = scratch<float>("dg.sym", per * C); float* dg = scratch<float>("dg.logits", per * Bn);
+  FILE* f = openNpy(path, {(size_t)T, (size_t)T, (size_t)Bn});
+  for (size_t p0 = 0; p0 < P; p0 += per) {
+    size_t n = std::min(per, P - p0);
+    run1d("ef2_sym_rows", (n * C) >> 2, SymRowsArgs{z, zs, p0, n, (uint)T, (uint)C});
+    lin(zs, "f/distogram/weights", dg, n, C, Bn, 0.f, distogramBias());
+    std::vector<float> block = download(dg, n * Bn);
+    softmaxRows(block.data(), n, Bn);
+    if (fwrite(block.data(), sizeof(float), block.size(), f) != block.size()) die("cannot write %s", path.c_str());
+  }
+  closeNpy(f, path);
+}

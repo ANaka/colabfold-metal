@@ -83,6 +83,7 @@ struct Options {
   double recycleTolerance = 0;
   int steps = 200, recycles = 3, samples = 1, msaCap = 1024;
   uint64_t seed = 42; bool seedGiven = false, msaGiven = false;
+  bool saveDistogram = false;   // --save-distogram: <stem>_distogram.npy, as AlphaFold 3's --save_distogram writes it
 };
 
 // OpenDDE's head on the RESIDUES, as native OpenDDE v1 runs it (pair_output_space "residue": select_pair_output_branch
@@ -279,6 +280,9 @@ int foldInput(const std::string& dir, Options o) {
     printf("\n");
   }
   std::vector<float> contact = contactProbabilities(t);
+  // --save-distogram: the head's probabilities beside the structure, off this seed group's trunk - the residue tokens,
+  // before OpenDDE's expansion (cuda/af3's: a later seed group's trunk overwrites an earlier one's)
+  if (o.saveDistogram && o.out != "/dev/null") saveDistogram(t, stem + "_distogram.npy");
   for (float** p : {&t.msa, &t.prevSingle, &t.msaMask, &t.deletion}) if (*p) { release(*p); *p = nullptr; }
   if (t.msaRows) { release(t.msaRows); t.msaRows = nullptr; }
   if (t.msaPairedRows) { release(t.msaPairedRows); t.msaPairedRows = nullptr; }
@@ -460,6 +464,7 @@ int foldMain(int argc, char** argv) {
     else if (!strcmp(a, "--no-fp8")) {}                    // (Apple GPUs have no FP8: nothing to turn off)
     else if (!strcmp(a, "--stages")) timeStages(true);     // the denoiser's stages timed, a sync between them
     else if (!strcmp(a, "--chai-second-order")) CHAI_SECOND_ORDER = true;     // chai-lab's two calls a step
+    else if (!strcmp(a, "--save-distogram")) o.saveDistogram = true;
     else { fprintf(stderr, "unknown flag %s\n", a); return 1; }
   }
   if (bundleDir.empty() || family.empty()) { fprintf(stderr, "--weights=<dir> --family=<model>\n"); return 1; }
@@ -496,7 +501,7 @@ int foldMain(int argc, char** argv) {
   }
   if (!serveDir.empty()) {
     // the job's flags: --out, --samples, --steps, --update, --schedule, --no-churn, --sigma-max, --frames, --recycles, --seed,
-    // --seeds, --chai-second-order
+    // --seeds, --chai-second-order, --save-distogram
     const Options o0 = o; const SamplerOptions s0 = SAMPLER; const bool secondOrder0 = CHAI_SECOND_ORDER;
     serveJobs("af3", serveDir, [&](const std::string& input, const std::vector<std::string>& flags) {
       Options j = o0; SAMPLER = s0; CHAI_SECOND_ORDER = secondOrder0; bool badFlag = false; j.out = "fold.pdb"; j.frames.clear();
@@ -517,6 +522,7 @@ int foldMain(int argc, char** argv) {
         else if (!strncmp(a, "--seed=", 7)) { j.seed = strtoull(a + 7, nullptr, 10); j.seedGiven = true; }
         else if (!strncmp(a, "--seeds=", 8)) j.seedsArg = a + 8;
         else if (!strcmp(a, "--chai-second-order")) CHAI_SECOND_ORDER = true;
+        else if (!strcmp(a, "--save-distogram")) j.saveDistogram = true;
       }
       if (badFlag) return 1;               // (the job fails; the server stays up)
       if (jAf3 && jModel) { fprintf(stderr, "--af3-defaults and --defaults are two settings: give one\n"); return 1; }
