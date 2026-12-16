@@ -28,11 +28,10 @@ struct FillArgs { DP(uchar) dst; u64 bytes; uint value; uint pad; };
 // zero only the padding of planes x [np][np] half planes holding n x n: rows n.. and, in rows ..n, columns n..
 struct PadZeroArgs { DP(half) dst; u64 planes; uint n, np; };
 struct TriQuartersArgs { CP(half) src; DP(half) dst; CP(float) srcf; DP(float) dstf; u64 rows; uint C; uint pad; };
-// a bundle tensor decoded on the device (core/weights.mm): kind 0 float32, 1 float16, 3 intN asymmetric
-// (code * scale + zero a group, scale and zero float16); out16 writes float16, else float32
-// first: the bundle tensor's first element decoded (a slice); flags: 1 rounded to float16 (a delta's base), 2 added to
-// what dst holds (a delta)
-struct DecodeEntry { u64 src, scale, zero, dst, n, first; uint kind, bits, block, out16, flags, pad; };
+// a blob record decoded on the device (core/model.cpp): kind 0 float32, 1 float16, 6 int8 with float32 scales (a
+// channel of the last axis, `block` of them, and a block of rows: `bits` blocks of the `zero` rows), 7 bfloat16; out16
+// writes float16, else float32; first: the record's first element decoded (a slice)
+struct DecodeEntry { u64 src, scale, zero, dst, n, first; uint kind, bits, block, out16, pad0, pad1; };
 // a weight walk's gathered part (core/model.cpp): op 'v' a strided view of one source, 'x' the product of two,
 // 'i' a source converted to integers, 'o' ones - n elements over `rank` dimensions, written float32 at dst
 struct GatherPart { u64 dst, src0, src1, n; i64 dims[6], ds[6], s0[6], s1[6]; int rank, op; };

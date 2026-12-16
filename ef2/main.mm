@@ -52,33 +52,22 @@ int foldInput(const Opts& o) {
     sampler.sMax = M.meta("meta/samplerSigmaMax"); sampler.maxSigma = M.meta("meta/samplerMaxSigma");
   }
   int T = (int)M.meta("meta/tokens");
-  // the residual scale is the architecture's, sqrt(layers / 36) (esm's EsmcTransformerStack; biohub's 300M runs 0.912871):
-  // derived, not read - tools/export_esmc_model.py wrote 1.0 for every tower, and the 300M bundle the registry pins
-  // carries it (its language-model pair 8.1e-3 from biohub's with 1.0, 2.2e-3 derived: tools/esmc/probe-esmfold2-lm-pair.py)
+  // the residual scale is the architecture's, sqrt(layers / 36) (esm's EsmcTransformerStack; biohub's 300M runs 0.912871)
   // (af3-any-model's ESM-C blob carries no header: its shapes say the tower - 80 blocks of 2560, heads of 64)
-  const bool blobTower = M.has("c/esmc/embed/weights");
-  int blobLayers = 0;
-  while (blobTower && M.hasInt8("c/esmc/blocks/qkv/" + std::to_string(blobLayers) + "/weights")) ++blobLayers;
-  const int layers = blobTower ? blobLayers : (int)M.meta("meta/layers");
+  int layers = 0;
+  while (M.hasInt8("c/esmc/blocks/qkv/" + std::to_string(layers) + "/weights")) ++layers;
   const float residualScale = (float)std::sqrt(layers / 36.0);
-  if (std::fabs(M.meta("meta/residualScale", residualScale) - residualScale) > 1e-4) {
-    static bool said = false;
-    if (!said) fprintf(stderr, "ef2: the tower's manifest says residualScale %g; %d layers make it %.6f, which is used\n",
-                       M.meta("meta/residualScale"), layers, residualScale);
-    said = true;
-  }
-  const int width = blobTower ? dimOf("c/esmc/embed/weights", 1) : (int)M.meta("meta/width");
-  Esmc e{(int)M.meta("meta/lm_rows"), width, blobTower ? width / 64 : (int)M.meta("meta/heads"),
-         blobTower ? (int)M.int8("c/esmc/blocks/fc2/0/weights").rows : dimOf("c/blocks/0/fc2/weights", 0),
+  const int width = dimOf("c/esmc/embed/weights", 1);
+  Esmc e{(int)M.meta("meta/lm_rows"), width, width / 64, (int)M.int8("c/esmc/blocks/fc2/0/weights").rows,
          layers, (int)M.meta("meta/pairChannels"), residualScale};
   printf("ESMFold2: %d tokens, %d atoms, %d tower rows\n", T, (int)M.meta("meta/atoms"), e.rows);
   int C = e.pair;
   // the fit check (core.h foldFits): what is held now - the weights and the input - and the f32 pair times a factor
   // measured at 522 and 1044 residues (metal/README.md)
   const bool parcae = M.has("f/recycle/decay");      // (the released models: the language model's pair read every pass)
-  // (held: the allocations and a resident tower's mapped codes, which are no allocation - 2.46 GB at 6B int3 - and
-  // which bundleWeightBytes counts, so the trunk's stage subtracts what was counted here)
-  if (!foldFits("ef2", ef2Peak((double)allocated() + (double)M.residentBytes(), KEEP_TOWER ? 0. : (double)M.bundleWeightBytes("c"),
+  // (held: the allocations - the tower's int8 matrices are its mapped codes, no allocation - and the tower's own float
+  // tensors, which bundleWeightBytes counts, so the trunk's stage subtracts what was counted here)
+  if (!foldFits("ef2", ef2Peak((double)allocated(), KEEP_TOWER ? 0. : (double)M.bundleWeightBytes("c"),
                                (double)T * T * C * 4, parcae))) return 1;
   // the language model
   float* lmZ = allocT<float>((size_t)T * T * C);
@@ -88,10 +77,8 @@ int foldInput(const Opts& o) {
   mt::sync();
   if (o.profile) profileReport("language model");
   printf("language model %.1f ms\n", ms(t0));
-  releaseScratch({"esmc.", "shim.", "tower."});      // (tower.: a resident tower's expanded matrices, ~140 MB at 6B)
-  // (read once: a process that folds once gives it back - 1.2 GB of ESM-C 600M; a blob tower's matrices are its mapped
-  // codes, no allocation, and its few float tensors stay)
-  if (!KEEP_TOWER && !blobTower) M.unloadBundle("c");
+  releaseScratch({"esmc.", "shim.", "tower."});      // (tower.: the resident tower's expanded matrices, ~140 MB at 6B)
+  // (the tower's matrices are its mapped codes, no allocation, and its few float tensors stay)
   // the inputs embedder
   int A = (int)M.meta("meta/atoms"), Si = (int)M.meta("meta/singleInputs");
   float* sInputs = allocT<float>((size_t)T * Si);
@@ -261,23 +248,12 @@ int foldMain(int argc, char** argv) {
     if (n == "f/diffusionAtomEncoder/coordsLinear" || n == "f/diffusionAtomDecoder/outputLinear") return true;
     return elements >= 2048;
   };
-  auto isSwiglu = [](const std::string& n) {
-    auto ends = [&](const char* s) { size_t k = strlen(s); return n.size() >= k && !n.compare(n.size() - k, k, s); };
-    return ends("/fc1/weights") || ends("/transition1") || ends("/swishWeights") || ends("/ffnUp");
-  };
-  // a folding model: an exported bundle, or af3-any-model's esmfold2/<name>.bin.zst (its shim beside it, <name>.lm.npz)
-  // read as published through its generated walk (walks.inc)
-  auto blobIn = [](const std::string& dir) {
-    std::string found;
-    if (FILE* m = fopen((dir + "/manifest.json").c_str(), "r")) { fclose(m); return found; }
-    if (DIR* d = opendir(dir.c_str())) {
-      while (dirent* e = readdir(d)) { std::string n = e->d_name; if (n.size() > 8 && !n.compare(n.size() - 8, 8, ".bin.zst")) found = n.substr(0, n.size() - 8); }
-      closedir(d);
-    }
-    return found;
-  };
-  if (std::string base = blobIn(foldBundle); base.empty()) M.loadBundle(foldBundle, "f", asHalf, nullptr, isSwiglu);
-  else {
+  // a folding model: af3-any-model's esmfold2/<name>.bin.zst (its shim beside it, <name>.lm.npz) read as published
+  // through its generated walk (walks.inc)
+  {
+    std::string base = Model::blobPath(foldBundle);
+    base = base.substr(base.rfind('/') + 1);
+    base.resize(base.size() - 8);       // (.bin.zst)
     // (af3-any-model's int8 form of a blob - <name>.int8.bin.zst, as the AF3 lineage's and as cpp/'s fetcher takes
     // ESMFold2.1 - holds the same records quantised with a scale each, decoded on the device: the same walk)
     if (base.size() > 5 && !base.compare(base.size() - 5, 5, ".int8")) base.resize(base.size() - 5);
@@ -292,22 +268,14 @@ int foldMain(int argc, char** argv) {
       std::vector<std::string> lines;
       try { lines = walk_esmfold2_small(Model::bundleShapes(foldBundle), base == "esmfold2_lm600m"); }
       catch (const std::exception& e) { die("%s: %s", foldBundle.c_str(), e.what()); }
-      M.loadBundleWalk(foldBundle, lines, "", asHalf);
-    } else M.loadBundleWalk(foldBundle, *walk, "", asHalf);
+      M.loadBundleWalk(foldBundle, lines, asHalf);
+    } else M.loadBundleWalk(foldBundle, *walk, asHalf);
   }
   prepareTrunkWeights();
   prepareAtomWeights();
   prepareDiffusionWeights();
-  // the tower's block matrices kept as their codes and expanded a GEMM at a time where the tower as float16 would pass
-  // 4 GB (ESM-C 6B: 12.3 GB; 600M is 1.2)
-  auto residentTower = [](const std::string& n, size_t) {
-    if (n.rfind("c/blocks/", 0) != 0) return false;
-    double width = M.meta("meta/width", 0), layers = M.meta("meta/layers", 0);
-    return layers * 12 * width * width * 2 > 4e9;      // (qkv 3, attn_out 1, fc1 ~5.3, fc2 ~2.7: ~12 C^2 a block)
-  };
-  // the tower: an exported bundle, or af3-any-model's lm/esmc.bin.zst with its int8 blocks resident as published
-  if (blobIn(esmcBundle).empty()) M.loadBundle(esmcBundle, "c", asHalf, residentTower, isSwiglu);
-  else M.loadBlobResident(esmcBundle, "c", "esmc/blocks/");
+  // the tower: af3-any-model's lm/esmc*.bin.zst, its int8 blocks resident as published (expanded a GEMM at a time)
+  M.loadBlobResident(esmcBundle, "c", "esmc/blocks/");
   if (!serveDir.empty()) {
     KEEP_TOWER = true;
     const std::string draw0 = EF2_MSA_DRAW;

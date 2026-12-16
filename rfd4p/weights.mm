@@ -17,9 +17,6 @@ bool HALF = true;
 bool NO_INSERTION = false;
 
 void loadWeights(const std::string& dir) {
-  if (!access((dir + "/manifest.json").c_str(), F_OK))      // (the loader refuses a directory with no blob)
-    die("%s is the page's int8 bundle, which is no longer read: af3-any-model's rfd4p/rfd4p*.bin.zst and config.json",
-        dir.c_str());
   std::vector<std::string> lines;
   for (const auto& [rec, shape] : Model::bundleShapes(dir)) {
     const size_t slash = rec.rfind('/');
@@ -33,7 +30,7 @@ void loadWeights(const std::string& dir) {
   }
   // 🔴 EVERY TENSOR FLOAT32 UNTIL A STAGE ASKS OTHERWISE. The trunk's GEMMs are held to a float64 CPU reference at
   // 1e-7 to start with, and a half weight is a 1e-3 arm: it goes in per stage, measured, not as a global default.
-  M.loadBundleWalk(dir, lines, "", HALF ? [](const std::string& name, size_t n) {
+  M.loadBundleWalk(dir, lines, HALF ? [](const std::string& name, size_t n) {
     return n >= 4096 && name.find("_norm") == std::string::npos && name.find("ln_out") == std::string::npos;
   } : std::function<bool(const std::string&, size_t)>(nullptr));
 }

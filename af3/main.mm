@@ -469,9 +469,9 @@ int foldMain(int argc, char** argv) {
   double t0 = now();
   setSource("af3", PORT_SOURCE);
   {   // the bundle read as published, through the family's weight walk
-    lf::weights::Shapes S; S.shape = Model::bundleShapes(bundleDir, "", true);
+    lf::weights::Shapes S; S.shape = Model::bundleShapes(bundleDir, true);
     std::vector<std::string> lines = lf::weights::af3WeightLines(family, S);
-    M.loadBundleWalk(bundleDir, lines, "", halfWeight, derivedSource);
+    M.loadBundleWalk(bundleDir, lines, halfWeight, derivedSource);
   }
   if (!esmBundle.empty()) M.loadBlobResident(esmBundle, "e", "esm2/blocks/");   // (its matrices resident as int8 codes)
   ADA_RAW = flag("trunk.dialect.chaiAtomStack");      // (chai-1's adaptive LayerNorm: its folded weights are built now)

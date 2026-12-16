@@ -448,12 +448,10 @@ int foldMain(int argc, char** argv) {
   setSource("af2", PORT_SOURCE);
   {   // af3-any-model's alphafold2/<model>.bin.zst - DeepMind's arrays as published - through the weight walk
       // (cpp/featurise/af2_weights.h's af2BlobWeightLines; the residue tables come from the walk itself)
-    if (!access((bundleDir + "/manifest.json").c_str(), F_OK))       // (the loader refuses a directory with no blob)
-      die("%s is a LocalFold bundle, which is no longer read: af3-any-model's alphafold2/<model>*.bin.zst", bundleDir.c_str());
     lf::weights::Shapes S; S.shape = Model::bundleShapes(bundleDir);
     std::vector<std::string> lines = lf::weights::af2BlobWeightLines(S);
     // the Evoformer's, the templates', the structure module's and the heads' matrices decoded straight to float16
-    M.loadBundleWalk(bundleDir, lines, "", [](const std::string& n, size_t) {
+    M.loadBundleWalk(bundleDir, lines, [](const std::string& n, size_t) {
       auto ends = [&](const char* s) { size_t l = strlen(s); return n.size() >= l && !n.compare(n.size() - l, l, s); };
       if (!ends("/weights") && !ends("_w")) return false;
       if (ends("embedding2d/weights")) return false;

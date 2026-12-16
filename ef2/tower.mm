@@ -14,11 +14,10 @@
 static std::string shim(const std::string& leaf) {
   return (M.has("f/lm/combine") ? "f/lm/" : "c/lm/") + leaf;
 }
-// the tower asks for a tensor by an exported bundle's name, c/blocks/<layer>/<module>/<leaf>; af3-any-model's ESM-C blob
-// (lm/esmc.bin.zst, read as published: Model::loadBlobResident) names it c/esmc/blocks/<module>/<layer>/<leaf>, and
-// c/esmc/<name> outside the blocks (cuda/ef2/src/ops.cuh's towerKey)
-std::string towerKey(const std::string& name) {
-  if (M.has(name) || M.isResident(name) || !M.has("c/esmc/embed/weights")) return name;
+// the tower asks for a tensor as c/blocks/<layer>/<module>/<leaf>; af3-any-model's ESM-C blob (lm/esmc*.bin.zst, read
+// as published: Model::loadBlobResident) names it c/esmc/blocks/<module>/<layer>/<leaf>, and c/esmc/<name> outside the
+// blocks (cuda/ef2/src/ops.cuh's towerKey)
+static std::string towerKey(const std::string& name) {
   if (!name.rfind("c/blocks/", 0)) {
     size_t a = name.find('/', 9), b = name.find('/', a + 1);
     return "c/esmc/blocks/" + name.substr(a + 1, b - a - 1) + "/" + name.substr(9, a - 9) + name.substr(b);
@@ -26,35 +25,23 @@ std::string towerKey(const std::string& name) {
   return "c/esmc/" + name.substr(2);
 }
 static const float* towerF(const std::string& name) { return M.f(towerKey(name)); }
-// a block matrix as float16: its own copy, or - a RESIDENT tower (ESM-C 6B, its codes kept in the mapped shards:
-// Model::loadBundle's `resident`, or the blob's int8 [in, out] with a float32 scale a column) - expanded into scratch for
-// this one GEMM
+// a block matrix as float16: the blob's int8 [in, out] with a float32 scale a column, kept RESIDENT as its codes in the
+// mapped shards and expanded into scratch for this one GEMM (ESM-C 6B: 6.4 GB of codes, 12.7 GB as float16)
 static const half* towerW(const std::string& name) {
-  const std::string k = towerKey(name);
-  if (M.hasInt8(k)) {
-    const Model::Int8Matrix& m = M.int8(k);
-    half* w = scratch<half>("tower.w16", m.rows * (size_t)m.cols);
-    int g = (int)((m.rows + m.rowBlocks - 1) / m.rowBlocks);
-    run1d("ef2_expand8", m.rows * (size_t)m.cols, Expand8Args{m.codes, m.scales, w, (uint)m.rows, (uint)m.cols, (uint)g, 0});
-    return w;
-  }
-  if (!M.isResident(k)) return M.h(k);
-  half* w = scratch<half>("tower.w16", M.len(k));
-  M.expand(k, w);
+  const Model::Int8Matrix& m = M.int8(towerKey(name));
+  half* w = scratch<half>("tower.w16", m.rows * (size_t)m.cols);
+  int g = (int)((m.rows + m.rowBlocks - 1) / m.rowBlocks);
+  run1d("ef2_expand8", m.rows * (size_t)m.cols, Expand8Args{m.codes, m.scales, w, (uint)m.rows, (uint)m.cols, (uint)g, 0});
   return w;
 }
-static bool towerResident(const std::string& name) { const std::string k = towerKey(name); return M.isResident(k) || M.hasInt8(k); }
 static void towerLin(const half* X, const std::string& name, float* Y, size_t rows, int in, int out, float alpha = 1.f, float beta = 0.f,
                      const char* label = nullptr) {
   Gemm g{}; g.X = X; g.tx = F16; g.W = towerW(name); g.tw = F16; g.Y = Y; g.ty = F32; g.rows = rows; g.in = in; g.out = out;
   g.alpha = alpha; g.beta = beta; g.label = label ? label : name.c_str();
   gemm(g);
 }
-// fc1 with its gate and up columns interleaved for gemmSwiglu: in place once for a decoded tower, into scratch for a
-// resident one
+// fc1 with its gate and up columns interleaved for gemmSwiglu, in the scratch it was expanded into
 static const half* towerFc1(const std::string& name, int C, int ffn) {
-  if (M.has(name) && M.isSwiglu(name)) return towerW(name);
-  if (!towerResident(name)) return swigluPairsInPlace(towerKey(name), C, ffn);
   half* w = const_cast<half*>(towerW(name));
   if (ffn % 8 == 0 && ffn <= 8192) {
     run(ffn <= 4096 ? "ef2_interleave8_inplace" : "ef2_interleave8_inplace_wide",
