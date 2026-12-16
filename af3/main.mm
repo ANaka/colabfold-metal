@@ -1,7 +1,7 @@
 // cf-af3 on Metal: the AlphaFold 3 lineage natively over cpp/featurise's input, a bundle read through its
 // weight walk (cpp/featurise/af3_weights.h).
 //
-//   cf-af3 <input dir> --bundle=<dir> --family=<model> [--out=fold.pdb] [--steps=200] [--recycles=3]
+//   cf-af3 <input dir> --weights=<dir> --family=<model> [--out=fold.pdb] [--steps=200] [--recycles=3]
 //                 [--samples=1] [--seed=N | --seeds=a,b] [--update=euler|exponential]
 //                 [--schedule=karras|geometric] [--no-churn] [--sigma-max=X] [--af3-defaults]
 //   cf-af3 --job=<job.json> --out=<pdb> [--model=boltz2] ...      (featurised in this process)
@@ -9,6 +9,7 @@
 #include "run_defaults.h"
 #include "af3_weights.h"
 #include "host.h"
+#include "weights_dir.h"   // --weights=, and its old names rewritten
 #include "output.h"
 #include "standalone_api.h"
 #include "msa_draw.h"
@@ -416,16 +417,16 @@ static bool applyRunDefaults(const std::string& family, bool setR, bool setS, bo
 }
 
 int foldMain(int argc, char** argv) {
-  if (argc < 2) { fprintf(stderr, "usage: cf-af3 <input dir> --bundle=<dir> --family=<model> [--out=fold.pdb]\n"); return 1; }
+  if (argc < 2) { fprintf(stderr, "usage: cf-af3 <input dir> --weights=<dir> --family=<model> [--out=fold.pdb]\n"); return 1; }
   std::string bundleDir, family, esmBundle;
   Options o;
   bool af3Defaults = false, modelDefaults = false, waitInput = false, detach = false, setR = false, setS = false, setSteps = false;
   std::string serveDir;
   for (int i = 2; i < argc; ++i) {
     const char* a = argv[i];
-    if (!strncmp(a, "--bundle=", 9)) bundleDir = a + 9;
+    if (!strncmp(a, "--weights=", 10)) bundleDir = a + 10;   // af3-any-model's checkpoint
     else if (!strncmp(a, "--family=", 9)) family = a + 9;
-    else if (!strncmp(a, "--esm-bundle=", 13)) esmBundle = a + 13;     // chai-1's ESM2 3B (af3-any-model's lm/esm2.bin.zst)
+    else if (!strncmp(a, "--esm-weights=", 14)) esmBundle = a + 14;     // chai-1's ESM2 3B (af3-any-model's lm/esm2.bin.zst)
     else if (!strncmp(a, "--out=", 6)) o.out = a + 6;
     else if (!strncmp(a, "--steps=", 8)) { o.steps = atoi(a + 8); setSteps = true; }
     else if (!strncmp(a, "--recycles=", 11)) { o.recycles = atoi(a + 11); setR = true; }
@@ -461,7 +462,8 @@ int foldMain(int argc, char** argv) {
     else if (!strcmp(a, "--chai-second-order")) CHAI_SECOND_ORDER = true;     // chai-lab's two calls a step
     else { fprintf(stderr, "unknown flag %s\n", a); return 1; }
   }
-  if (bundleDir.empty() || family.empty()) { fprintf(stderr, "--bundle=<dir> --family=<model>\n"); return 1; }
+  if (bundleDir.empty() || family.empty()) { fprintf(stderr, "--weights=<dir> --family=<model>\n"); return 1; }
+  if (lf::isFloat32ExportOrExit(bundleDir)) { fprintf(stderr, "%s is a float32 export: Metal reads af3-any-model's checkpoint\n", bundleDir.c_str()); return 1; }
   if (helicoRefused(family)) return 1;
   if (af3Defaults && modelDefaults) { fprintf(stderr, "--af3-defaults and --defaults are two settings: give one\n"); return 1; }
   if (af3Defaults) { if (!setR) o.recycles = 10; if (!setS) o.samples = 5; }
@@ -531,6 +533,7 @@ int foldMain(int argc, char** argv) {
 }
 
 int main(int argc, char** argv) {
+  lf::canonicalWeightsArgs(argc, argv);   // (--bundle=, --int8=, --fold-bundle=, ...: the old names, cpp/featurise/weights_dir.h)
   if (argc == 2 && !strcmp(argv[1], "--specs-name")) { printf("%s\n", specsName("af3").c_str()); return 0; }
   // (before the standalone path fetches its weights: a model this port cannot fold is refused up front)
   for (int i = 1; i < argc; ++i) if (!strncmp(argv[i], "--model=", 8) && helicoRefused(argv[i] + 8)) return 1;

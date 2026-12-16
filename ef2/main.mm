@@ -2,9 +2,10 @@
 // embedder, z_init and the pair trunk, the contact map, the diffusion sampler and the confidence head - over
 // cpp/featurise's input (the same featuriser, compiled in: `cf-ef2 --job=... --out=...`).
 //
-//   cf-ef2 <input dir> --fold-bundle=<dir> --esmc-bundle=<dir> [--out=fold.pdb] [--seed=N] [--steps=N]
+//   cf-ef2 <input dir> --weights=<dir> --esmc-weights=<dir> [--out=fold.pdb] [--seed=N] [--steps=N]
 #include "ef2.h"
 #include "host.h"
+#include "weights_dir.h"   // --weights=, and its old names rewritten
 #include "standalone_api.h"
 #include "walks.inc"        // (af3-any-model's ESMFold2 blobs, as published: cuda/ef2/make_walk.py's, the same bytes)
 #include "small_walk.h"     // (Synthyra's ESMFold2 on ESM-C 600M/300M: the fast walk with their heads, as cuda/ef2's)
@@ -204,14 +205,14 @@ bool passesFlag(const char* a, int& passes) {
   return false;
 }
 int foldMain(int argc, char** argv) {
-  if (argc < 2) { fprintf(stderr, "usage: cf-ef2 <input dir> --fold-bundle=<dir> --esmc-bundle=<dir> [--out=fold.pdb]\n"); return 1; }
+  if (argc < 2) { fprintf(stderr, "usage: cf-ef2 <input dir> --weights=<dir> --esmc-weights=<dir> [--out=fold.pdb]\n"); return 1; }
   std::string foldBundle, esmcBundle, serveDir;
   bool waitInput = false, defaults = false;
   Opts o; o.dir = argv[1];
   for (int i = 2; i < argc; ++i) {
     const char* a = argv[i];
-    if (!strncmp(a, "--fold-bundle=", 14)) foldBundle = a + 14;
-    else if (!strncmp(a, "--esmc-bundle=", 14)) esmcBundle = a + 14;
+    if (!strncmp(a, "--weights=", 10)) foldBundle = a + 10;              // af3-any-model's esmfold2/<name>
+    else if (!strncmp(a, "--esmc-weights=", 15)) esmcBundle = a + 15;    // ...and its ESM-C tower
     else if (!strncmp(a, "--out=", 6)) o.out = a + 6;
     else if (!strncmp(a, "--seed=", 7)) o.seed = strtoull(a + 7, nullptr, 10);
     else if (!strncmp(a, "--steps=", 8)) { o.sampler.steps = atoi(a + 8); o.stepsGiven = true; }
@@ -229,10 +230,10 @@ int foldMain(int argc, char** argv) {
     else if (!strcmp(a, "--exact")) { refuseExact(); return 1; }
     // (--fast: the one path; --no-fp8: Apple GPUs have no FP8; --warm=: the front end's, read by nothing here)
     else if (!strcmp(a, "--fast") || !strcmp(a, "--no-fp8") || !strncmp(a, "--warm=", 7)) {}
-    else if (!strncmp(a, "--weights=", 10)) die("--weights (cuda/ef2's exported file) is not read here: --fold-bundle and --esmc-bundle");
     else { fprintf(stderr, "unknown flag %s\n", a); return 1; }
   }
-  if (foldBundle.empty() || esmcBundle.empty()) { fprintf(stderr, "--fold-bundle=<dir> and --esmc-bundle=<dir>\n"); return 1; }
+  if (foldBundle.empty() || esmcBundle.empty()) { fprintf(stderr, "--weights=<dir> and --esmc-weights=<dir>\n"); return 1; }
+  if (lf::isFloat32ExportOrExit(foldBundle)) { fprintf(stderr, "%s is a float32 export: Metal reads af3-any-model's checkpoint\n", foldBundle.c_str()); return 1; }
   if (defaults && o.passes == 0) o.passes = RUN_DEFAULT_PASSES;
   if (o.profile) setProfiling(true);
   double tStart = now();
@@ -319,6 +320,7 @@ int foldMain(int argc, char** argv) {
 }  // namespace
 
 int main(int argc, char** argv) {
+  lf::canonicalWeightsArgs(argc, argv);   // (--bundle=, --int8=, --fold-bundle=, ...: the old names, cpp/featurise/weights_dir.h)
   if (argc == 2 && !strcmp(argv[1], "--specs-name")) { printf("%s\n", specsName("ef2").c_str()); return 0; }
   for (int i = 1; i < argc; ++i) if (!strcmp(argv[i], "--exact")) { refuseExact(); return 1; }   // (before a fetch or featurisation)
   if (argc < 2 || !strncmp(argv[1], "--", 2) || !strcmp(argv[1], "-h")) return lf::standalone::main("ef2", argc, argv, foldMain);
