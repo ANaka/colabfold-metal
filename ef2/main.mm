@@ -7,6 +7,7 @@
 #include "host.h"
 #include "standalone_api.h"
 #include "walks.inc"        // (af3-any-model's ESMFold2 blobs, as published: cuda/ef2/make_walk.py's, the same bytes)
+#include "small_walk.h"     // (Synthyra's ESMFold2 on ESM-C 600M/300M: the fast walk with their heads, as cuda/ef2's)
 #include <dirent.h>
 #include <fcntl.h>
 #include <sys/stat.h>
@@ -283,8 +284,16 @@ int foldMain(int argc, char** argv) {
     // (ESMFold2.1's blobs are 2.0's records with a retrained confidence head, so they read through 2.0's walks)
     const std::vector<std::string>* walk = base == "esmfold2" || base == "esmfold2_1" ? &walk_esmfold2()
                                          : base == "esmfold2_fast" || base == "esmfold2_1_fast" ? &walk_esmfold2_fast() : nullptr;
-    if (!walk) die("%s: no weight walk for %s (esmfold2, esmfold2_fast, esmfold2_1, esmfold2_1_fast)", foldBundle.c_str(), base.c_str());
-    M.loadBundleWalk(foldBundle, *walk, "", asHalf);
+    const bool small = base == "esmfold2_lm600m" || base == "esmfold2_lm300m";
+    if (!walk && !small)
+      die("%s: no weight walk for %s (esmfold2, esmfold2_fast, esmfold2_1, esmfold2_1_fast, esmfold2_lm600m, esmfold2_lm300m)",
+          foldBundle.c_str(), base.c_str());
+    if (small) {
+      std::vector<std::string> lines;
+      try { lines = walk_esmfold2_small(Model::bundleShapes(foldBundle), base == "esmfold2_lm600m"); }
+      catch (const std::exception& e) { die("%s: %s", foldBundle.c_str(), e.what()); }
+      M.loadBundleWalk(foldBundle, lines, "", asHalf);
+    } else M.loadBundleWalk(foldBundle, *walk, "", asHalf);
   }
   prepareTrunkWeights();
   prepareAtomWeights();

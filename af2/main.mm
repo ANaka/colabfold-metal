@@ -1,7 +1,7 @@
-// cf-af2 on Metal: AlphaFold 2 (monomer and multimer checkpoints, models 1-5 - 2 to 5 as the page's deltas on
-// model 1) natively over cpp/featurise's input, the page's bundle read through its weight walk.
+// cf-af2 on Metal: AlphaFold 2 (monomer and multimer checkpoints, models 1-5) natively over cpp/featurise's input,
+// DeepMind's checkpoint as af3-any-model publishes it (alphafold2/<model>.<storage>.bin.zst) read through the weight walk.
 //
-//   cf-af2 <input dir> --bundle=<dir> [--delta=<dir>] [--out=fold.pdb] [--recycles=N] [--tolerance=A]
+//   cf-af2 <input dir> --bundle=<dir> [--out=fold.pdb] [--recycles=N] [--tolerance=A]
 //   [--raw-confidences]
 #include "af2.h"
 #include "af2_weights.h"
@@ -416,13 +416,12 @@ int foldInput(const std::string& dir, const std::string& out, int recycles) {
 
 bool DETACH = false;
 int foldMain(int argc, char** argv) {
-  if (argc < 2) { fprintf(stderr, "usage: cf-af2 <input dir> --bundle=<dir> [--delta=<dir>] [--out=fold.pdb] [--recycles=N]\n"); return 1; }
-  std::string bundleDir, deltaDir, out = "fold.pdb", serveDir;
+  if (argc < 2) { fprintf(stderr, "usage: cf-af2 <input dir> --bundle=<dir> [--out=fold.pdb] [--recycles=N]\n"); return 1; }
+  std::string bundleDir, out = "fold.pdb", serveDir;
   int recycles = -1; bool waitInput = false, profile = false;
   for (int i = 2; i < argc; ++i) {
     const char* a = argv[i];
     if (!strncmp(a, "--bundle=", 9)) bundleDir = a + 9;
-    else if (!strncmp(a, "--delta=", 8)) deltaDir = a + 8;
     else if (!strncmp(a, "--out=", 6)) out = a + 6;
     else if (!strncmp(a, "--recycles=", 11)) recycles = atoi(a + 11);
     else if (!strncmp(a, "--tolerance=", 12)) TOLERANCE = atof(a + 12);
@@ -443,23 +442,18 @@ int foldMain(int argc, char** argv) {
     else if (!strncmp(a, "--weights=", 10)) die("--weights (DeepMind's float32 export) is not read here: --bundle");
     else { fprintf(stderr, "unknown flag %s\n", a); return 1; }
   }
-  if (bundleDir.empty()) { fprintf(stderr, "--bundle=<dir> [--delta=<dir>]\n"); return 1; }
+  if (bundleDir.empty()) { fprintf(stderr, "--bundle=<dir>: a directory holding af3-any-model's alphafold2/<model>*.bin.zst\n"); return 1; }
   if (profile) setProfiling(true);
   double tStart = now();
   setSource("af2", PORT_SOURCE);
-  {   // the page's bundle read as published, through the weight walk (cpp/featurise/af2_weights.h)
-    lf::Json manifest = lf::parseJson(lf::weights::readText(bundleDir + "/manifest.json"));
-    std::string deltaModel;
-    if (!deltaDir.empty()) {
-      const lf::Json dm = lf::parseJson(lf::weights::readText(deltaDir + "/manifest.json"));
-      const lf::Json* h = dm.get("delta");
-      const lf::Json* name = h ? h->get("model") : nullptr;
-      deltaModel = name && name->isString() ? name->s : "";
-    }
-    lf::weights::Shapes S; S.shape = Model::bundleShapes(bundleDir, deltaDir);
-    std::vector<std::string> lines = lf::weights::af2WeightLines(manifest, S, deltaModel);
+  {   // af3-any-model's alphafold2/<model>.bin.zst - DeepMind's arrays as published - through the weight walk
+      // (cpp/featurise/af2_weights.h's af2BlobWeightLines; the residue tables come from the walk itself)
+    if (!access((bundleDir + "/manifest.json").c_str(), F_OK))       // (the loader refuses a directory with no blob)
+      die("%s is a LocalFold bundle, which is no longer read: af3-any-model's alphafold2/<model>*.bin.zst", bundleDir.c_str());
+    lf::weights::Shapes S; S.shape = Model::bundleShapes(bundleDir);
+    std::vector<std::string> lines = lf::weights::af2BlobWeightLines(S);
     // the Evoformer's, the templates', the structure module's and the heads' matrices decoded straight to float16
-    M.loadBundleWalk(bundleDir, lines, deltaDir, [](const std::string& n, size_t) {
+    M.loadBundleWalk(bundleDir, lines, "", [](const std::string& n, size_t) {
       auto ends = [&](const char* s) { size_t l = strlen(s); return n.size() >= l && !n.compare(n.size() - l, l, s); };
       if (!ends("/weights") && !ends("_w")) return false;
       if (ends("embedding2d/weights")) return false;

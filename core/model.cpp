@@ -696,7 +696,11 @@ void Model::loadBundleWalk(const std::string& dir, const std::vector<std::string
     else if (kind == 'c') {
       size_t n; in >> n; Target& t = target(name, n); t.kind = 'c'; t.consts.resize(n);
       for (size_t k = 0; k < n; ++k) in >> t.consts[k];
-    } else if (kind == 'p') {
+    } else if (kind == 'I') {      // (int32 literals, kept as their bits - an `i` part's layout - never staged in half)
+      size_t n; in >> n; Target& t = target(name, n); t.kind = 'c'; t.isInt = true; t.consts.resize(n);
+      for (size_t k = 0; k < n; ++k) { int32_t v; in >> v; memcpy(&t.consts[k], &v, 4); }
+      if (in.fail()) die("the weight walk: a malformed I line for %s", name.c_str());
+} else if (kind == 'p') {
       size_t n; Part p{}; in >> n >> p.op >> p.rank;
       if (p.rank < 1 || p.rank > 6) die("the weight walk: a malformed p line for %s", name.c_str());
       for (int k = 0; k < p.rank; ++k) in >> p.dims[k];
