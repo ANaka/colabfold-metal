@@ -337,7 +337,7 @@ int foldMain(int argc, char** argv) {
   if (memoryReport()) printStats();
   if (DETACH && rc == 0) { printf("ef2: done\n"); fflush(stdout); fflush(stderr); fclose(stdout); }
   fflush(stdout);
-  exit(rc);
+  return rc;     // (to the caller: a standalone CIF --job publishes its output after the fold - colabfold-cuda #28)
 }
 }  // namespace
 
