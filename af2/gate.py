@@ -10,6 +10,7 @@
              checks what this machine has.
   served   - the fold cases again on one resident server a model, as the worker runs it (served.py), each
              held to its own cold fold: what a fresh process cannot see (state one job leaves the next).
+  refusals - a template on a template-free model, a fifth template slot: refused by name, nonzero.
 
     python3 af2/gate.py                 # both arms against the baseline
     python3 af2/gate.py --write         # re-record the fold baseline
@@ -58,6 +59,9 @@ TOL_RMSD, TOL_RMSD_REL, TOL_PLDDT = 0.05, 0.01, 0.5
 # 4e-3 in its atoms, so atoms alone cannot tell a reordered sum from a defect there
 ORACLE_BOUND = {"f32": (1e-4, 1e-4), "fast": (2e-2, 5e-3)}   # (f32 pair: the template torsions are 1.2e-5)
 MULTIMER = "model_1_multimer_v3"
+# --defaults is job mode's (cpp standalone.cpp expands it from run_defaults.h): the served arm folds its expansion, as
+# written here - ColabFold 1.6.3's for model 1 - so the two disagreeing is a served fold off its cold one
+DEFAULTS = {"model_1_ptm": ["--recycles=3", "--max-msa=512", "--max-extra=5120"]}
 
 
 def chain_sequence(pdb, chain):
@@ -98,7 +102,30 @@ def fold_cases():
     # alignment passed this gate (af3.cu, SHARED_NESTED)
     # the MSA and extra stacks at depth (512 + 1024 of 7907 rows)
     out.append(("5caj-msa", [f"--sequence={s5caj}", f"--a3m={a3m}"], [c5caj, "A"]))
+    # --defaults (ColabFold 1.6.3's: 5120 extra rows for model 1, not 1024) - only an alignment deeper than the default
+    # depths can tell it from the default
+    out.append(("5caj-msa-defaults", [f"--sequence={s5caj}", f"--a3m={a3m}", "--defaults"], [c5caj, "A"]))
+    # the other checkpoints: model 2 (a template embedder of its own), model 3 (template-free), a multimer of 5
+    out += [
+        ("5caj-template-model2", [f"--sequence={s5caj}", f"--template={c5caj}:A", "--recycles=0", "--model=model_2_ptm"],
+         [c5caj, "A"]),
+        ("5caj-seq-model3", [f"--sequence={s5caj}", "--recycles=0", "--model=model_3_ptm"], [c5caj, "A"]),
+        ("1brs-multimer-template-model5", [f"--sequence={a}:{d}", "--model=model_5_multimer_v3",
+                                           f"--template={c1brs}:A+D"], [c1brs, "A,D"]),
+        # a SECOND template slot must reach the fold: an unrelated template (6MRR) first, the crystal second - with
+        # the second slot dropped this reads the first alone, 24 A from the crystal; with it, 0.21 A
+        ("5caj-two-slots", [f"--sequence={s5caj}", f"--template={c6mrr}:A@0,{c5caj}:A@0", "--recycles=0"], [c5caj, "A"]),
+    ]
     return out
+
+
+# (name, flags, the sentence the refusal must contain)
+def refusal_cases():
+    t = os.path.join(FIX, "6mrr-crystal.pdb") + ":A@0"
+    return [
+        ("template on model 3", [f"--sequence={SEQ_6MRR}", "--model=model_3_ptm", f"--template={t}"], "no template embedder"),
+        ("a fifth template slot", [f"--sequence={SEQ_6MRR}", f"--template={','.join([t] * 5)}"], "at most four template slots"),
+    ]
 
 
 def run_fold(name, inputs, ref):
@@ -184,6 +211,13 @@ def main():
                 failed += not ok
                 print(f"{name + ' ' + arm:24s} atoms {atoms:.2e} (bound {atomBound:.0e})  pair {pair:.2e} (bound "
                       f"{pairBound:.0e})  {passes} pass{'es' if passes > 1 else ''}  {'ok' if ok else 'FAILED'}", flush=True)
+    if not only or "refusals" in only:
+        for name, flags, want in refusal_cases():
+            p = subprocess.run([os.path.join(REPO, "cf-af2"), f"--out={TMP}/refused.pdb", *flags], capture_output=True, text=True)
+            said = p.stdout + p.stderr
+            ok = p.returncode != 0 and want in said
+            failed += not ok
+            print(f"{'refused: ' + name:40s} " + ("ok" if ok else f"FAILED: exit {p.returncode}: {said.strip()[-200:]}"), flush=True)
     if not only or "served" in only:
         failed += served_arm()
     if write:
@@ -203,6 +237,8 @@ def served_arm():
     by_model = {}
     for name, inputs, _ in fold_cases():
         model = next((f.split("=", 1)[1] for f in inputs if f.startswith("--model=")), "model_1_ptm")
+        if "--defaults" in inputs:
+            inputs = [f for f in inputs if f != "--defaults"] + DEFAULTS[model]
         by_model.setdefault(model, []).append((name, inputs))
     problems = []
     for model, cases in by_model.items():
