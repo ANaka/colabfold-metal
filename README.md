@@ -67,8 +67,8 @@ each `./cf-af3 --server=<dir> --job=...` to fold warm.
 ## Weights and their terms
 
 A model's weights download the first time it is used, into `~/.cache/localfold`, or into `--weights-dir=<dir>`.
-They come from the bundles LocalFold publishes and from
-[af3-any-model](https://huggingface.co/sokrypton/af3-any-model).
+Every model's come from [af3-any-model](https://huggingface.co/sokrypton/af3-any-model), each checkpoint as its
+authors published it, re-stored (int8 by default).
 
 **The weights are not this repository's, and each carries its authors' licence.** Check it before any use beyond
 research:

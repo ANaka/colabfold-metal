@@ -1,9 +1,11 @@
-// The page's int8 bundle, read as this port's weights - and the widths checked against it.
+// af3-any-model's rfd4p/rfd4p.<storage>.bin.zst read as this port's weights - and the widths checked against it.
 //
-// 🔴 NO WEIGHT WALK, WHICH IS THE POINT OF READING THE PAGE'S BUNDLE. bioemu2/ needs one because it is handed
-// af3-any-model's blob and has to rewrite it into the page's names and layouts; here the bundle IS the page's, so
-// every tensor arrives under the checkpoint's own name and `cpu/rfd4p/reference.js` can be read as the spec directly.
+// 🔴 A WALK OF NOTHING BUT RENAMES. The blob is NVIDIA's state dict as records (converters/rfd4p.py: `a.b.weight` as
+// scope `a.b`, name `weight`), so every tensor arrives under the checkpoint's own PyTorch name, `w/a.b.weight`, and
+// `cpu/rfd4p/reference.js` can still be read as the spec directly. int8 by default (cpp/featurise/fetch.h), decoded on
+// the device like every other model's blob.
 #include "rfd4p.h"
+#include <unistd.h>
 
 Dims D_;
 // 🔴 HALF BY DEFAULT, AND THE MEASUREMENT IS WHY. Over 54 tokens every trunk stage is within 1e-4 of the CPU
@@ -15,9 +17,20 @@ bool HALF = true;
 bool NO_INSERTION = false;
 
 void loadWeights(const std::string& dir) {
+  std::vector<std::string> lines;
+  for (const auto& [rec, shape] : Model::bundleShapes(dir)) {
+    const size_t slash = rec.rfind('/');
+    if (slash == std::string::npos || !rec.compare(0, 9, "__meta__/")) continue;
+    const std::string name = "w/" + rec.substr(0, slash) + "." + rec.substr(slash + 1);
+    long long n = 1;
+    for (long long d : shape) n *= d;
+    lines.push_back("b " + name + " " + rec + " 0 " + std::to_string(n));
+    lines.push_back("m " + name + "#r " + std::to_string(shape.size()));
+    for (size_t k = 0; k < shape.size(); ++k) lines.push_back("m " + name + "#" + std::to_string(k) + " " + std::to_string(shape[k]));
+  }
   // 🔴 EVERY TENSOR FLOAT32 UNTIL A STAGE ASKS OTHERWISE. The trunk's GEMMs are held to a float64 CPU reference at
   // 1e-7 to start with, and a half weight is a 1e-3 arm: it goes in per stage, measured, not as a global default.
-  M.loadBundle(dir, "w", HALF ? [](const std::string& name, size_t n) {
+  M.loadBundleWalk(dir, lines, HALF ? [](const std::string& name, size_t n) {
     return n >= 4096 && name.find("_norm") == std::string::npos && name.find("ln_out") == std::string::npos;
   } : std::function<bool(const std::string&, size_t)>(nullptr));
 }
@@ -40,6 +53,6 @@ void checkDims() {
   // 🔴 REFUSED BY NAME RATHER THAN FOLDED: a checkpoint of other widths is a different network, and the kernels
   // here are built for these. webgpu/rfd4p/trunk.js's `checkConfig` says the same thing from the config's side.
   if (D_.D != want.D || D_.P != want.P || D_.C != want.C || D_.H != want.H || D_.T != want.T || D_.layers != want.layers)
-    die("rfd4p: this bundle is D=%d P=%d C=%d H=%d T=%d over %d layers; these kernels are built for %d/%d/%d/%d/%d over %d",
+    die("rfd4p: these weights are D=%d P=%d C=%d H=%d T=%d over %d layers; these kernels are built for %d/%d/%d/%d/%d over %d",
         D_.D, D_.P, D_.C, D_.H, D_.T, D_.layers, want.D, want.P, want.C, want.H, want.T, want.layers);
 }

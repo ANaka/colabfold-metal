@@ -11,10 +11,11 @@ Each case is held to this Mac's own baseline (0.05 A, 0.5 pLDDT, as the CUDA gat
 A100's (cuda/af3/gate-baseline.json): a fold does not reproduce to the digit on another GPU, so the A100's numbers
 are the reference a change is read against, not the bar.
 
-The af3 cases fold AlphaFold 3's published int5 bundle (model-af3-int5/, as the website does) through the
-featuriser and the port's --bundle path: its af3-any-model blob asks for DeepMind's terms to be accepted, which a
-gate does not do on anyone's behalf. Every other model folds the way a user's command does, its weights fetched
-into the checkout (af3am-<model>/).
+Every model folds the way a user's command does, its weights fetched into the checkout (af3am-<model>/) - AlphaFold 3
+too, from af3-any-model's int8 blob, as the CUDA gate folds it. That blob needs DeepMind's terms accepted once
+(`cf-af3 --accept-model-terms=alphafold3 ...`, or af3am-af3/ linked into the checkout); without it the af3-* cases fail
+naming the terms. (They folded LocalFold's int5 bundle, model-af3-int5/, until
+colabfold-metal stopped reading LocalFold's bundles: re-record this chip's af3-* baselines with --write.)
 """
 import json
 import os
@@ -33,13 +34,11 @@ import gate as cuda_gate   # noqa: E402  (its cases and its scoring)
 cuda_gate.REPO, cuda_gate.FIX = REPO, os.path.join(REPO, "fixtures")   # (this repository's fixtures)
 
 BIN = os.path.join(REPO, "cf-af3")
-FEATURISE = os.path.join(REPO, "cpp", "featurise", "af3-featurise")
 sys.path.insert(0, os.path.dirname(HERE))
 import gate_baseline  # noqa: E402
 BASELINE = gate_baseline.baseline(HERE, write="--write" in sys.argv)   # (this chip's: gate_baseline.py)
 A100 = cuda_gate.BASELINE
 TMP = cuda_gate.tmp_dir(os.path.join(tempfile.gettempdir(), "metal-af3-gate"))   # (--tmp=<dir>: af2/gate.py's helper)
-AF3_BUNDLE = os.path.join(REPO, "model-af3-int5")
 
 
 # chai-1, which the CUDA gate does not fold (its ESM2 3B tower is 2.7 GB more to fetch): a plain protein, and a ligand
@@ -52,13 +51,6 @@ EXTRA = [("chai1-6mrr", "chai1", [f"--sequence={cuda_gate.SEQ_6MRR}"], [], [os.p
 
 
 def fold_command(name, model, inputs, fold, pdb):
-    if model == "af3":
-        data = os.path.join(TMP, name + ".input")
-        subprocess.run(["rm", "-rf", data])
-        f = subprocess.run([FEATURISE, data, "--no-weights", "--family=af3", *inputs], capture_output=True, text=True)
-        if f.returncode:
-            return None, f.stdout + f.stderr
-        return [BIN, data, "--fold", "--fast", f"--bundle={AF3_BUNDLE}", "--family=af3", f"--out={pdb}", *fold], ""
     return [BIN, f"--out={pdb}", f"--model={model}", f"--weights-dir={REPO}", *inputs, *fold], ""
 
 

@@ -1,7 +1,6 @@
 // Native BioEmu2 on Metal: the stages' declarations (bioemu2/*.mm). cuda/bioemu2 is the reading - the same
-// stages and arithmetic, here on core/ - and the weights are the PAGE'S int5 bundle (model-bioemu2-int5), so this
-// port and webgpu/bioemu2 read the same numbers and tools/dump-bioemu2-webgpu.mjs is an oracle with the quantisation
-// cancelled (docs/BIOEMU2.md).
+// stages and arithmetic, here on core/ - and the weights are af3-any-model's int8 blob walked into the PAGE'S layout
+// (weights.mm), so this port and webgpu/bioemu2 read one set of names (docs/BIOEMU2.md).
 //
 // The bundle's layouts (tools/export_bioemu2_model.py): the PAIR TRACK - the MSA module's 4 and the PairMixer's 48
 // triangle multiplications and pair transitions - is AF3's, (in, out), under msa/<l>/ and pairmixer/<l>/: the triangle's

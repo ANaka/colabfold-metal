@@ -1,4 +1,4 @@
-// A small JSON reader: a bundle's manifest.json, a job's summary. Numbers are doubles.
+// A small JSON reader: a job's summary, a steering table. Numbers are doubles.
 #pragma once
 #include <cstdlib>
 #include <map>

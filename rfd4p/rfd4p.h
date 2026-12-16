@@ -1,13 +1,15 @@
 // RFD4-Proteina natively on Metal: the design model `webgpu/rfd4p/` runs in the page and `cuda/rfd4p/` runs on
-// NVIDIA, written for Apple's GPUs against core/. One port's worth of names and layouts, read from the PAGE's
-// published int8 bundle (`model-rfd4p-int8`: manifest.json and its shards), which core's `loadBundle` already
-// decodes - its `dtype: int8` with `block: 64` and a float16 scale a block is the same codec the fold bundles use.
+// NVIDIA, written for Apple's GPUs against core/. One port's worth of names and layouts, read from NVIDIA's checkpoint
+// as af3-any-model publishes it (rfd4p/rfd4p.int8.bin.zst and its config.json): every tensor under its PyTorch name.
 //
 // 🔴 THE REFERENCE IS THE BUNDLE'S OWN ARITHMETIC, NOT THE VENDOR CHECKPOINT. `--oracle=` reads what
 // `cuda/rfd4p/export_input.mjs --oracle=` wrote from `cpu/rfd4p/reference.js` over these same weights
 // (tools/rfd4p-bundle-to-safetensors.mjs dequantises the shards for it), so the quantisation is on both sides of
 // every comparison and cancels: a residual is this port's, not the weights'. It is the argument bioemu2/ makes
 // for holding itself to the page's int5 bundle, and it is what makes a Mac with no 1.7 GB checkpoint able to gate.
+// 🔴 AND AN ORACLE WRITTEN OVER THE PAGE'S OLD int8 BUNDLE IS NOT OVER THESE WEIGHTS: af3-any-model's int8 is a different
+// coding of the same checkpoint (relative RMS 5.4e-3 against float32, the bundle's 4.6e-3). Write the oracle over
+// rfd4p.bin.zst (float32) and run --oracle with that directory as --weights=, or the residual is the two codings.
 #pragma once
 #include "core.h"
 #include "kernels.h"
@@ -16,7 +18,7 @@
 
 using namespace mt;
 
-// The trunk's widths. Read off the weights rather than from config.json, and checked: a bundle whose shapes disagree
+// The trunk's widths. Read off the weights rather than from config.json, and checked: a checkpoint whose shapes disagree
 // with what these kernels are built for is refused by name (`checkDims`).
 struct Dims {
   int n = 0;            // tokens (the input's meta/n)
@@ -35,7 +37,7 @@ struct Dims {
 extern Dims D_;
 
 // ---------------------------------------------------------------- weights.mm
-// the bundle under "w/", every tensor float32 (float16 where `--f16` asks and a GEMM can take it)
+// the checkpoint under "w/", every tensor float32 (float16 where `--f16` asks and a GEMM can take it)
 void loadWeights(const std::string& dir);
 void checkDims();
 extern bool HALF;

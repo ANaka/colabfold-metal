@@ -31,9 +31,9 @@ compiled at run time; the GEMM instances a run used are listed in `~/.cache/loca
                    cpp/featurise's weight walks (af2_weights.h, af3_weights.h), delta bundles, featurised inputs
     host.h/.cpp    the drivers' shared host pieces: --serve, frame superposition, whole-file writes
   rfd4p/         RFD4-Proteina, the design model (webgpu/rfd4p and cuda/rfd4p are the readings): the trunk, the
-                 autoencoder's two halves, the flow sampler and the writer, reading the PAGE's published int8
-                 bundle - manifest.json and its shards, which model.cpp already decodes, so there is no weight
-                 walk. `--job=<spec>` is one process with no JavaScript (cuda/rfd4p's featuriser linked in, its
+                 autoencoder's two halves, the flow sampler and the writer, reading NVIDIA's checkpoint as
+                 af3-any-model publishes it (rfd4p/rfd4p.int8.bin.zst: its state dict as records, so the walk is
+                 renames only). `--job=<spec>` is one process with no JavaScript (cuda/rfd4p's featuriser linked in, its
                  bytes identical to the JavaScript exporter's); a 54-residue design is 60 steps in 3.7 s at
                  CA-CA 3.81 A, half by default with `--f32` the 3.5x slower control. Held stage by stage to
                  cpu/rfd4p/reference.js over those same weights and step by step to its trajectory (`--oracle=`,
@@ -43,8 +43,8 @@ compiled at run time; the GEMM instances a run used are listed in `~/.cache/loca
                  own code, extracted from it at build time by derive.sh (design.h says why)
   af3/ af2/ ef2/ one per port, flat: the port's kernels (kernels.h, <port>.metal), its stages (*.mm), main.mm,
                  fold, gate.py, gate-baseline.<chip>.json
-  bioemu2/       BioEmu2: --job= on af3-any-model's int8 blob, read as the page's bundle through a weight walk
-                 (weights.mm); held stage by stage to webgpu/bioemu2 on the int5 bundle (--bundle=, --oracle=,
+  bioemu2/       BioEmu2: --job= on af3-any-model's int8 blob, read in the page's layout through a weight walk
+                 (weights.mm); held stage by stage to webgpu/bioemu2 (--oracle=,
                  LocalFold's tools/dump-bioemu2-webgpu.mjs and docs/BIOEMU2.md). On LocalFold's worker (`localfold serve`); steering by
                  colabfold-cuda's bioemu2/steer.h
                  (edm_gd, edm_fk) - edm_fkc refused: it needs the denoiser's backward

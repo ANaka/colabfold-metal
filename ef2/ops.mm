@@ -34,7 +34,6 @@ const half* swigluPairs(const std::string& key, const half* w, int rows, int I) 
 // ...in the tensor's own memory (read by nothing else): interleaved in place a row per threadgroup, so the original
 // and its interleaving are never both held - the language model's 36 fc1 weights were 0.5 GB twice
 const half* swigluPairsInPlace(const std::string& name, int rows, int I) {
-  if (M.isSwiglu(name)) return M.h(name);
   static std::set<std::pair<std::string, const half*>> done;
   half* w = const_cast<half*>(M.h(name));
   if (done.insert({name, w}).second) {

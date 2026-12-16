@@ -1,7 +1,7 @@
 // RFD4-Proteina on Metal: a job file in, a design out, in one process with no JavaScript.
 //
 //   bash build.sh rfd4p
-//   ./cf-rfd4p --job=<spec.json> [--bundle=model-rfd4p-int8] [--out=design.pdb|.cif]   (no bundle: fetched)
+//   ./cf-rfd4p --job=<spec.json> [--weights=<dir>] [--out=design.pdb|.cif]   (none: fetched)
 //       [--designs=N] [--seed=N] [--exact]
 //
 // The spec is read and featurised by `cuda/rfd4p/featurise/featurise.cpp` LINKED IN (the same object cuda/rfd4p
@@ -471,8 +471,8 @@
 // flag that port's parser accepts is here now, and this is what each maps to:
 //   --job= --work-dir= --out= --seed= --designs= --oracle= --encoder= --metrics= --dump-sample=
 //                      the same, and `--out=x.cif` picks mmCIF in both
-//   --int8= --weights=  `--bundle=` here: one bundle, the page's published int8, where cuda/rfd4p takes either
-//                       that or a float32 checkpoint directory
+//   --weights=          the same name (and its old ones, --int8= and --bundle=): af3-any-model's rfd4p/ (any of its
+//                       three storages); cuda/rfd4p takes a float32 export directory as well
 //   --generate=         `--gen=`
 //   --refold[=af3|af2] --recycles= --repeat= --no-insertion
 //                       the same, and all exercised: `--recycles=2` reports two recycles, `--repeat=3`
@@ -502,12 +502,11 @@
 // what the filters pass and that file is what computes them.
 //
 // THE GATE, over an exported input directory rather than a job:
-//   cf-rfd4p <input dir> --bundle=<model-rfd4p-int8> [--oracle=<dir>] [--encoder=<dir>] [--gen=<dir>-gen]
+//   cf-rfd4p <input dir> --weights=<af3am-rfd4p> [--oracle=<dir>] [--encoder=<dir>] [--gen=<dir>-gen]
 //     [--out=design.pdb] [--f16]
 // built by `cuda/rfd4p/export_input.mjs <in> --oracle=<o> [--encoder] [--generate --gen-oracle] --steps=N
-// --checkpoint=$PWD/model-rfd4p-int8/model.safetensors` (that file from `tools/rfd4p-bundle-to-safetensors.mjs`:
-// the int8 shards dequantised, so the oracle is built from the weights this port runs and the quantisation
-// cancels). Run BOTH recycle counts - `--recycles=2` is the only arm that exercises the cycle projections.
+// --checkpoint=<NVIDIA's model.safetensors>`, and the port run with --weights= the float32 rfd4p.bin.zst (rfd4p.h:
+// an oracle over the old page bundle's dequantised shards is over a different int8 coding). Run BOTH recycle counts - `--recycles=2` is the only arm that exercises the cycle projections.
 //
 // FOUR ARMS, and the first two are the ones that hold the kernels:
 //   * every trunk stage FROM THE ORACLE'S OWN INPUT at 1e-6 - each kernel answering for its own arithmetic;
@@ -515,7 +514,8 @@
 //   * the whole trunk and the decoder CHAINED, reported at 2e-6 and 1e-4;
 //   * the sampler against the reference's own per-step trajectory at 1e-4.
 #include "rfd4p.h"
-#include "fetch.h"       // (cpp/featurise: a --job naming no bundle fetches the published one)
+#include "fetch.h"       // (cpp/featurise: a --job naming no weights fetches af3-any-model's)
+#include "weights_dir.h"   // --weights=, and its old names rewritten
 #include <cmath>
 #include <cstring>
 #include <map>
@@ -591,6 +591,7 @@ void memReport(const char* at) {
 }  // namespace
 
 int main(int argc, char** argv) {
+  lf::canonicalWeightsArgs(argc, argv);   // (--bundle=, --int8=, --fold-bundle=, ...: the old names, cpp/featurise/weights_dir.h)
   std::string input, bundle, oracle, encDir, genDir, outPath, job, workDir, seed, metricsPath, dumpSample, weightsDir;
   std::vector<std::string> featuriserArgs;
   int recycles = 0, repeat = 0;
@@ -599,8 +600,7 @@ int main(int argc, char** argv) {
   bool fast = false, exact = false;
   for (int i = 1; i < argc; ++i) {
     const char* a = argv[i];
-    if (!strncmp(a, "--bundle=", 9)) bundle = a + 9;
-    else if (!strncmp(a, "--int8=", 7)) bundle = a + 7;          // (cuda/rfd4p's name for the published bundle)
+    if (!strncmp(a, "--weights=", 10)) bundle = a + 10;          // af3-any-model's rfd4p/
     else if (!strncmp(a, "--weights-dir=", 14)) weightsDir = a + 14;
     else if (!strncmp(a, "--oracle=", 9)) oracle = a + 9;
     else if (!strncmp(a, "--encoder=", 10)) encDir = a + 10;
@@ -658,7 +658,7 @@ int main(int argc, char** argv) {
     }
   }
   if (!job.empty()) {
-    // (no bundle named: the published int8, fetched into the weights directory the first time - cpp/featurise/fetch.h,
+    // (no weights named: af3-any-model's int8, fetched into the weights directory the first time - cpp/featurise/fetch.h,
     // `--weights-dir=` else ~/.cache/localfold - as every other port's --model is)
     if (bundle.empty()) {
       try {
@@ -681,31 +681,7 @@ int main(int argc, char** argv) {
         close(fd);
       }
     }
-    // 🔴 THE FEATURISER READS THE PUBLISHED LAYOUT (`<dir>/shards/<file>`) AND A LOCAL EXPORT IS FLAT.
-    // `tools/export_rfd4p_model.py` writes manifest.json beside its shards; the deployed bundle the port fetches
-    // keeps them under `shards/`. Rather than teach one side the other's layout, a run stages a directory of
-    // symlinks when it needs to - the bytes are not copied, and the bundle this port reads is untouched.
-    std::string fbundle = bundle;
-    {
-      std::error_code ec;
-      if (!std::filesystem::exists(bundle + "/shards", ec) && std::filesystem::exists(bundle + "/shard_000.bin", ec)) {
-        const std::string stage = workDir + "-weights";
-        std::filesystem::create_directories(stage + "/shards", ec);
-        const std::filesystem::path src = std::filesystem::absolute(bundle);
-        for (const char* f : {"manifest.json", "config.json"}) {
-          std::filesystem::remove(stage + "/" + f, ec);
-          std::filesystem::create_symlink(src / f, stage + "/" + f, ec);
-        }
-        for (const auto& e : std::filesystem::directory_iterator(src, ec)) {
-          const std::string name = e.path().filename().string();
-          if (name.size() < 4 || name.compare(name.size() - 4, 4, ".bin")) continue;
-          std::filesystem::remove(stage + "/shards/" + name, ec);
-          std::filesystem::create_symlink(e.path(), stage + "/shards/" + name, ec);
-        }
-        fbundle = stage;
-      }
-    }
-    std::vector<std::string> fargs = {"rfd4p-featurise", workDir, "--spec=" + job, "--generate", "--int8=" + fbundle};
+    std::vector<std::string> fargs = {"rfd4p-featurise", workDir, "--spec=" + job, "--generate", "--weights=" + bundle};
     if (!seed.empty()) fargs.push_back("--seed=" + seed);
     for (const std::string& f : featuriserArgs) fargs.push_back(f);
     std::vector<char*> fargv;
@@ -730,11 +706,11 @@ int main(int argc, char** argv) {
   }
 
   if (input.empty() || bundle.empty()) {
-    fprintf(stderr, "usage: cf-rfd4p --job=<spec.json|.yaml> [--bundle=<model-rfd4p-int8>] [--weights-dir=<dir>] [--out=design.pdb|.cif]\n"
+    fprintf(stderr, "usage: cf-rfd4p --job=<spec.json|.yaml> [--weights=<dir>] [--weights-dir=<dir>] [--out=design.pdb|.cif]\n"
                     "         [--designs=N] [--seed=N] [--metrics=<file.json>]\n"
                     "         [--dump-sample=<dir>] [--refold[=af3|af2]] [--recycles=N] [--repeat=N]\n"
                     "         [--no-insertion] [--fast|--exact] [--mem] [--profile]\n"
-                    "       cf-rfd4p <input dir> --bundle=<model-rfd4p-int8> [--oracle=<dir>] "
+                    "       cf-rfd4p <input dir> --weights=<dir> [--oracle=<dir>] "
                     "[--encoder=<dir>] [--gen=<dir>-gen] [--out=design.pdb] [--designs=N] [--exact]\n");
     return 2;
   }
@@ -773,7 +749,7 @@ int main(int argc, char** argv) {
   D_.nRecycle = recycles > 0 ? recycles : (int)M.meta("meta/nRecycle", 1);
   const int n = D_.n;
   const size_t nn = (size_t)n * n;
-  printf("rfd4p: %d tokens, %d recycle%s, bundle %s (%.2f GB of weights in %.2f s)\n", n, D_.nRecycle,
+  printf("rfd4p: %d tokens, %d recycle%s, weights %s (%.2f GB of weights in %.2f s)\n", n, D_.nRecycle,
          D_.nRecycle == 1 ? "" : "s", bundle.c_str(), M.weightBytes() / 1e9, now() - t0);
   if (memoryReport()) memReport("weights and input");
 
