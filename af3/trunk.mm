@@ -850,6 +850,18 @@ std::vector<float> contactProbabilities(Trunk& t) {
   releaseScratch({"disto.", "contact."});
   return c;
 }
+void saveDistogram(Trunk& t, const std::string& path) {
+  int bins = metaI("trunk.distogram.bins");
+  size_t n = t.n, pairs = n * n;
+  float* logits = scratch<float>("disto.logits", pairs * bins);
+  distogram(t, logits);
+  std::vector<float> p = download(logits, pairs * bins);
+  releaseScratch({"disto."});
+  softmaxRows(p.data(), pairs, bins);
+  FILE* f = openNpy(path, {n, n, (size_t)bins});
+  if (fwrite(p.data(), sizeof(float), p.size(), f) != p.size()) die("cannot write %s", path.c_str());
+  closeNpy(f, path);
+}
 // the distance each pair's distogram predicts: the expectation over the bin centres, the open first and last bins at
 // their breaks (shared/af3/feature-convergence.js expectedDistances) - --recycle-tolerance's measure
 std::vector<float> expectedDistances(Trunk& t) {

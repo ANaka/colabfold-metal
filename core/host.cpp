@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <fstream>
 
 namespace mt {
@@ -14,6 +15,29 @@ void writeWhole(const std::string& path, const void* data, size_t bytes) {
   if (!f) return;
   fwrite(data, 1, bytes, f); fclose(f);
   rename((path + ".tmp").c_str(), path.c_str());
+}
+FILE* openNpy(const std::string& path, const std::vector<size_t>& shape) {
+  std::string dims;
+  for (size_t k = 0; k < shape.size(); ++k) dims += std::to_string(shape[k]) + (shape.size() == 1 || k + 1 < shape.size() ? "," : "");
+  std::string header = "{'descr': '<f4', 'fortran_order': False, 'shape': (" + dims + "), }";
+  header += std::string((64 - (10 + header.size() + 1) % 64) % 64, ' ') + "\n";
+  FILE* f = fopen((path + ".tmp").c_str(), "wb");
+  if (!f) { fprintf(stderr, "cannot write %s\n", path.c_str()); exit(1); }
+  const unsigned short len = (unsigned short)header.size();
+  fwrite("\x93NUMPY\x01\x00", 1, 8, f); fwrite(&len, 2, 1, f); fwrite(header.data(), 1, header.size(), f);
+  return f;
+}
+void closeNpy(FILE* f, const std::string& path) {
+  if (fclose(f) != 0) { fprintf(stderr, "cannot write %s\n", path.c_str()); exit(1); }
+  rename((path + ".tmp").c_str(), path.c_str());
+}
+void softmaxRows(float* rows, size_t count, int bins) {
+  for (size_t q = 0; q < count; ++q) {
+    float* r = rows + q * bins; float mx = r[0];
+    for (int b = 1; b < bins; ++b) mx = std::max(mx, r[b]);
+    double sum = 0; for (int b = 0; b < bins; ++b) { r[b] = std::exp(r[b] - mx); sum += r[b]; }
+    for (int b = 0; b < bins; ++b) r[b] = (float)(r[b] / sum);
+  }
 }
 void bestRotation(const std::vector<double>& moving, const std::vector<double>& fixed, double R[9]) {
   double S[3][3] = {};

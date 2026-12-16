@@ -72,6 +72,8 @@ constexpr float EF2_FOLD_LM_DROPOUT = 0.3f;
 void foldingTrunk(int T, int C, const float* zInit, float*& z, int loops, const float* lmZ = nullptr, uint64_t seed = 0);
 // the page's contact map: the softmax mass under each pair's threshold - [T * T] on the host
 std::vector<float> contactMap(const float* z, int T, int C);
+// --save-distogram: the distogram head's probabilities [T, T, bins] (the softmax over the bins) as <path>, a .npy
+void saveDistogram(const float* z, int T, int C, const std::string& path);
 
 // ---------------------------------------------------------------- the atoms (atoms.mm)
 struct AtomCtx { int A, C, heads, hidden; const float* mask; const float* cosT; const float* sinT;
