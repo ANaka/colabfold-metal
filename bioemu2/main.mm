@@ -29,7 +29,7 @@ double ms(double t0) { return (now() - t0) * 1e3; }
 
 struct Opts { std::string dir, oracle, out = "fold.pdb", frames, sampler = "edm", potentials; uint64_t seed = 0;
               int samples = 5, steps = 200, passes = 4;
-              bool defaults = false, samplesGiven = false;   // --defaults: the vendor CLI's 8 samples where unset
+              bool defaults = false, samplesGiven = false, seedGiven = false;   // --defaults: the vendor CLI's 8 samples where unset
               double stepScale = -1; bool profile = false; };
 
 // --mem: the device memory held at a phase (and printStats' peak at the end)
@@ -123,7 +123,10 @@ int oracleArm(const Opts& o, int Si) {
   return 0;
 }
 
-int foldInput(const Opts& o) {
+int foldInput(const Opts& given) {
+  // --seed, else the job's modelSeeds[0] (the featuriser's job.seed, af3's rule), else 0
+  Opts o = given;
+  if (!o.seedGiven && M.has("job.seed")) o.seed = (uint64_t)M.meta("job.seed");
   double t0 = now();
   const int T = (int)M.meta("meta/tokens"), N = (int)M.meta("meta/atoms"), S = (int)M.meta("meta/msa_rows");
   D_ = {T, N, S, (int)M.meta("meta/n_valid_rows")};
@@ -237,7 +240,7 @@ int foldInput(const Opts& o) {
 // a fold's own flags, the command line's and a served job's alike (false: not one of them)
 bool flagInto(const std::string& f, Opts& o) {
   if (!f.compare(0, 6, "--out=")) o.out = f.substr(6);
-  else if (!f.compare(0, 7, "--seed=")) o.seed = strtoull(f.c_str() + 7, nullptr, 10);
+  else if (!f.compare(0, 7, "--seed=")) { o.seed = strtoull(f.c_str() + 7, nullptr, 10); o.seedGiven = true; }
   else if (!f.compare(0, 8, "--steps=")) o.steps = atoi(f.c_str() + 8);
   else if (!f.compare(0, 10, "--samples=")) { o.samples = atoi(f.c_str() + 10); o.samplesGiven = true; }
   else if (f == "--defaults") o.defaults = true;    // the vendor's `bioemu2` CLI where unset (samplerRefused)
