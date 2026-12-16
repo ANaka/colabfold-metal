@@ -194,7 +194,7 @@ int foldInput(const Opts& o) {
 
 
 bool DETACH = false;
-// 🔴 ONE PRECISION PATH: the shared front end hands a fold --fast, or --exact where the command names it, and there is
+// 🔴 ONE PRECISION PATH: the shared front end hands a fold --exact where the command names it (and nothing otherwise), and there is
 // no float32 path here to give --exact - refused rather than folded on the half path under its name
 void refuseExact() {
   fprintf(stderr, "Error: --exact: ef2 on Metal has one precision path (half storage, float32 accumulation)\n");
