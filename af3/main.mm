@@ -502,9 +502,9 @@ int foldMain(int argc, char** argv) {
   if (!serveDir.empty()) {
     // the job's flags: --out, --samples, --steps, --update, --schedule, --no-churn, --sigma-max, --frames, --recycles, --seed,
     // --seeds, --chai-second-order, --save-distogram
-    const Options o0 = o; const SamplerOptions s0 = SAMPLER; const bool secondOrder0 = CHAI_SECOND_ORDER;
+    const Options o0 = o; const SamplerOptions s0 = SAMPLER; const bool secondOrder0 = CHAI_SECOND_ORDER; const std::string draw0 = MSA_DRAW;
     serveJobs("af3", serveDir, [&](const std::string& input, const std::vector<std::string>& flags) {
-      Options j = o0; SAMPLER = s0; CHAI_SECOND_ORDER = secondOrder0; bool badFlag = false; j.out = "fold.pdb"; j.frames.clear();
+      Options j = o0; SAMPLER = s0; CHAI_SECOND_ORDER = secondOrder0; MSA_DRAW = draw0; bool badFlag = false; j.out = "fold.pdb"; j.frames.clear();
       bool jR = false, jS = false, jSteps = false, jAf3 = false, jModel = false;
       for (auto& f : flags) {
         const char* a = f.c_str();
@@ -523,11 +523,18 @@ int foldMain(int argc, char** argv) {
         else if (!strncmp(a, "--seeds=", 8)) j.seedsArg = a + 8;
         else if (!strcmp(a, "--chai-second-order")) CHAI_SECOND_ORDER = true;
         else if (!strcmp(a, "--save-distogram")) j.saveDistogram = true;
+        else if (!strncmp(a, "--msa-draw=", 11)) {     // (as the command's, but a bad one fails the job, not the server)
+          MSA_DRAW = a + 11;
+          if (MSA_DRAW != "slot" && MSA_DRAW != "pass" && MSA_DRAW != "once" && MSA_DRAW != "prefix") {
+            fprintf(stderr, "--msa-draw=%s: not slot (the default), pass (AlphaFold 3's own), once or prefix\n", MSA_DRAW.c_str());
+            return 1;
+          }
+        }
         else if (!strcmp(a, "--fast")) {}  // (the server's precision: it is the default)
         else {     // 🔴 refused by name: a flag this loop did not know folded as though it were not there
           fprintf(stderr, "%s: not a flag a served fold takes - a job sets the fold's own settings (--out, --samples, "
                           "--steps, --af3-defaults, --defaults, the sampler's, --sigma-max, --frames, --recycles, "
-                          "--recycle-tolerance, --seed, --seeds, --chai-second-order, --save-distogram); the rest are the "
+                          "--recycle-tolerance, --seed, --seeds, --chai-second-order, --save-distogram, --msa-draw); the rest are the "
                           "server's, given when it starts\n", a);
           return 1;
         }

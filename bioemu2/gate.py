@@ -7,6 +7,8 @@ dumps made by hand from af3-any-model's port, which no Mac keeps):
              a propagation chain from the 6MRR fold's first sample.
   served   - the fold cases again on one resident server, as the worker runs it (served.py), each held to its own
              cold fold: what a fresh process cannot see (state one job leaves the next).
+  batch    - the fold cases again as one --batch, with a line that cannot be read among them: each held to its
+             own cold fold, the broken line reported by its number and skipped, the batch exiting 1 (served.py).
 
     python3 bioemu2/gate.py                 # both arms against this chip's baseline
     python3 bioemu2/gate.py --write         # re-record it
@@ -139,6 +141,14 @@ def report(name, got, base, write):
     return bad
 
 
+def batch_arm():
+    """The fold cases again as one --batch (served.py batched), each held to its own cold fold above - its first
+    sample. The settings the cold folds take go on the command, every line's."""
+    from served import batch_arm as arm
+    cases = [(name, inputs, os.path.join(TMP, name + ".pdb")) for name, (inputs, _) in fold_cases().items()]
+    return arm("bioemu2", cases, TMP, ["--samples=5", "--steps=200", "--seed=0"])
+
+
 def served_arm():
     """The fold cases again on one resident server, as python/localfold/worker.py runs it, each held to its own
     cold fold above - its first sample (served.py; colabfold-cuda bed641ad, the step conditioning recognised by its
@@ -178,6 +188,8 @@ def main():
             failed += report("6mrr-propagation", propagation(), base, write)
     if not only or "served" in only:
         failed += served_arm()
+    if not only or "batch" in only:
+        failed += batch_arm()
     if write:
         json.dump(base, open(BASELINE, "w"), indent=1, sort_keys=True)
         print(f"wrote {BASELINE}")

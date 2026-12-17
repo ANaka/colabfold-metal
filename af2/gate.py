@@ -10,6 +10,8 @@
              checks what this machine has.
   served   - the fold cases again on one resident server a model, as the worker runs it (served.py), each
              held to its own cold fold: what a fresh process cannot see (state one job leaves the next).
+  batch    - the fold cases again as one --batch, with a line that cannot be read among them: each held to its
+             own cold fold, the broken line reported by its number and skipped, the batch exiting 1 (served.py).
   refusals - a template on a template-free model, a fifth template slot: refused by name, nonzero.
 
     python3 af2/gate.py                 # both arms against the baseline
@@ -220,12 +222,28 @@ def main():
             print(f"{'refused: ' + name:40s} " + ("ok" if ok else f"FAILED: exit {p.returncode}: {said.strip()[-200:]}"), flush=True)
     if not only or "served" in only:
         failed += served_arm()
+    if not only or "batch" in only:
+        failed += batch_arm()
     if write:
         json.dump(base, open(BASELINE, "w"), indent=1, sort_keys=True)
         print(f"wrote {BASELINE}")
     if failed:
         print(f"{failed} case(s) failed")
         sys.exit(1)
+
+
+def batch_arm():
+    """The fold cases again as one --batch a model (served.py batched), each held to its own cold fold above. A line
+    takes no --defaults (the command's), so it carries what --defaults expands to, as the served arm does."""
+    sys.path.insert(0, os.path.dirname(HERE))
+    from served import batch_arm as arm
+    out = []
+    for name, inputs, _ in fold_cases():
+        model = next((f.split("=", 1)[1] for f in inputs if f.startswith("--model=")), "model_1_ptm")
+        if "--defaults" in inputs:
+            inputs = [f for f in inputs if f != "--defaults"] + DEFAULTS[model]
+        out.append((name, inputs, os.path.join(TMP, name + ".pdb")))
+    return arm("af2", out, TMP)
 
 
 def served_arm():

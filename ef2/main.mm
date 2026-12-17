@@ -288,9 +288,9 @@ int foldMain(int argc, char** argv) {
   M.loadBlobResident(esmcBundle, "c", "esmc/blocks/");
   if (!serveDir.empty()) {
     KEEP_TOWER = true;
-    const std::string draw0 = EF2_MSA_DRAW;
+    const std::string draw0 = EF2_MSA_DRAW; const int window0 = INPUTS_HALF_WINDOW;
     serveJobs("ef2", serveDir, [&](const std::string& input, const std::vector<std::string>& flags) {
-      Opts j = o; j.dir = input; j.out = "fold.pdb"; j.frames.clear(); EF2_MSA_DRAW = draw0;
+      Opts j = o; j.dir = input; j.out = "fold.pdb"; j.frames.clear(); EF2_MSA_DRAW = draw0; INPUTS_HALF_WINDOW = window0;
       bool badFlag = false, jobDefaults = false, jobPasses = false;
       for (auto& f : flags) {
         if (!f.compare(0, 6, "--out=")) j.out = f.substr(6);
@@ -302,10 +302,11 @@ int foldMain(int argc, char** argv) {
         else if (!f.compare(0, 9, "--frames=")) j.frames = f.substr(9);
         else if (f == "--save-distogram") j.saveDistogram = true;
         else if (msaDrawFlag(f.c_str())) {}
+        else if (!f.compare(0, 16, "--inputs-window=")) { int w = atoi(f.c_str() + 16); INPUTS_HALF_WINDOW = w > 0 ? w / 2 : 1 << 30; }
         else if (f == "--fast") {}         // (the only path this port has)
         else {     // 🔴 refused by name: a flag this loop did not know folded as though it were not there
           fprintf(stderr, "%s: not a flag a served fold takes - a job sets the fold's own settings (--out, --seed, "
-                          "--steps, --passes, --defaults, the sampler's, --frames, --save-distogram, --msa-draw); the rest "
+                          "--steps, --passes, --defaults, the sampler's, --frames, --save-distogram, --msa-draw, --inputs-window); the rest "
                           "are the server's, given when it starts\n", f.c_str());
           return 1;
         }

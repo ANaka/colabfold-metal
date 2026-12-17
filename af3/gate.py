@@ -1,6 +1,7 @@
 """The native Metal AF3 gate: cuda/af3/gate.py's cases - every AF3-lineage model on 6MRR from its sequence, a
 ligand and an atomised modified residue, DNA and modified bases, AF3's kitchen sink, a glycan, 5CAJ and
-barnase-barstar with their crystals as templates - folded by ./cf-af3 and scored the same way.
+barnase-barstar with their crystals as templates - folded by ./cf-af3 and scored the same way. The `batch` arm folds
+the cases again as one --batch a model, an unreadable line among them, each held to its cold fold (served.py).
 
     python3 af3/gate.py                         # against af3/gate-baseline.<chip>.json (this chip's: gate_baseline.py)
     python3 af3/gate.py --write                 # re-record it
@@ -85,6 +86,14 @@ def run(name, model, inputs, fold, ref, codes=None):
     return got
 
 
+def batch_arm(only):
+    """The cases this run folded, again as one --batch a model (served.py batched), each held to its own cold fold."""
+    from served import batch_arm as arm
+    cases = [(c[0], [f"--model={c[1]}", *c[2], *c[3]], os.path.join(TMP, c[0] + ".pdb"))
+             for c in cuda_gate.cases() + EXTRA if not only or c[1] in only or c[0] in only]
+    return arm("af3", cases, TMP, [f"--weights-dir={REPO}"]) if cases else 0
+
+
 def run_defaults_rows():
     """--defaults (cpp/featurise/run_defaults.h) has a row for every model cf-af3 fetches (fetch.h's list, through
     tables.inc's aliases): a model without one is refused by --defaults, which a user reads as a broken flag (as in
@@ -133,6 +142,8 @@ def main():
         line = (f"{name:22s} " + (f"{rmsd}pLDDT {got['plddt']:6.2f}  pTM {got['ptm']:>6s}  {extra}"
                                    f"{got['ms']:7.1f} ms  " if "error" not in got else "") + verdict + theirs)
         print(line, flush=True)
+    if not only or "batch" in only:
+        failed += batch_arm([o for o in only if o != "batch"] if only else None)
     if not only or "defaults" in only:
         problem = run_defaults_rows()
         print(f"{'--defaults rows':22s} " + ("ok" if problem is None else "FAILED: " + problem), flush=True)

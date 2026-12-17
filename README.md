@@ -59,9 +59,16 @@ others: its 300M sibling (`--model=ef2-fast-300m`), and biohub's released ESMFol
 The binaries take the same flags as colabfold-cuda's (`--help` lists them) and write the same files: the structure,
 and AlphaFold 3's confidence files (pLDDT, PAE, PDE, pTM and ipTM, and the ranking score). `--save-distogram` on
 `cf-af3`, `cf-af2` and `cf-ef2` also writes `<stem>_distogram.npy`, the distogram head's probabilities (tokens x
-tokens x bins, float32), as AlphaFold 3's `--save_distogram` does. Many AF3 folds: `./cf-af3 --batch=<file>`
-folds every line (`<out.pdb> <input flags>`) in one process, and `./cf-af3 --serve=<dir>` keeps a model loaded for
-each `./cf-af3 --server=<dir> --job=...` to fold warm.
+tokens x bins, float32), as AlphaFold 3's `--save_distogram` does.
+
+Many folds, the same three ways for `cf-af3`, `cf-af2`, `cf-ef2` and `cf-bioemu2` (colabfold-cuda's README, "Many
+folds"):
+- `--batch=<file>` folds every line (`<out> <input flags> [its own settings]`) in one process. A line may set its own
+  `--seed`, `--steps`, `--samples`, `--recycles` and the like (each port's `--help` lists them), and they win over the
+  command's. A line that fails is reported by its line number and skipped, and the batch exits 1.
+- `--serve=<dir>` keeps a model loaded for each `./cf-<port> --server=<dir> --job=... --out=...` to fold warm.
+- A setting this port does not have (`--relax`, `--motif`, `--save-embeddings`, ESMFold2's inference options) is
+  refused on a line, as it is on a single fold.
 
 `./cf-af2 --use-dropout --seed=N` samples an AlphaFold 2 monomer with ColabFold's inference-time dropout (`eval_dropout`:
 the extra MSA, Evoformer and template stacks, fresh masks each pass), off by default. Its masks are colabfold-cuda's,
