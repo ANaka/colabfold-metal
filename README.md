@@ -67,7 +67,8 @@ folds"):
   `--seed`, `--steps`, `--samples`, `--recycles` and the like (each port's `--help` lists them), and they win over the
   command's. A line that fails is reported by its line number and skipped, and the batch exits 1.
 - `--serve=<dir>` keeps a model loaded for each `./cf-<port> --server=<dir> --job=... --out=...` to fold warm.
-- A setting this port does not have (`--relax`, `--save-embeddings`) is refused on a line, as it is on a single fold.
+- A setting this port does not have (AF2's `--relax`) is refused on a line, as it is on a single fold. AF3 takes
+  `--save-embeddings` on a line; AF2 and ESMFold2 take it on a single fold only, as colabfold-cuda's do.
 
 `cf-af3` takes colabfold-cuda's experimental sampler variants (its `af3/README.md`; not defaults): `--update=multistep`
 (the exponential step on DPM-Solver++ 2M's extrapolation from the previous prediction), `--multistep-below=<A>` (only
@@ -80,6 +81,13 @@ atoms put at their target coordinates, the target first fitted rigidly onto the 
 its shape and the fold chooses where it sits). Lines `<token> <atom> <x> <y> <z>`, a token 0-based or `-<asym id>` for
 a whole chain (a ligand's atoms by name), three at least; `--motif-until=<A>` stops it below that noise level. Every
 model but OpenDDE, Chai-1's sampler too. `python3 af3/check_motif.py` checks it.
+
+`--save-embeddings` writes the trunk's representations beside the fold as `.npy` (float32), as colabfold-cuda's ports
+do: AF3 and AF2 `<stem>_single_embeddings.npy` and `<stem>_pair_embeddings.npy` (AF2's from the last pass, as its
+structure module reads them), ESMFold2 `<stem>_single_inputs.npy` (its trunk updates only the pair) and
+`<stem>_pair_embeddings.npy`. With several AF3 seeds whose trunks differ, the arrays are the best seed's.
+`--embeddings-only` writes them and stops after the trunk: one seed and one sample for AF3, no frames, no server.
+`python3 dev/check_embeddings.py` checks all three.
 
 `cf-ef2` takes colabfold-cuda's ESMFold2 inference options (its `ef2/README.md`, "Inference options"; `--help` lists
 them): `--lm-mask-rate=P` masks ESM-C's input residues once from the seed, `--lm-dropout=P` sets the released 6B models'

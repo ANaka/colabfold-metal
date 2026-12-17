@@ -36,6 +36,13 @@ CASES = {
         ("5caj-6b-msa", ["--model=ef2", f"--sequence={SEQ_5CAJ}", A3M, "--seed=7", *ARRAYS]),
         ("5caj-6b-msa-options", ["--model=ef2", f"--sequence={SEQ_5CAJ}", A3M, "--seed=7", "--msa-max-depth=64",
                                  "--msa-column-mask-rate=0.2", "--lm-dropout=0.1", *ARRAYS]),
+        # --save-embeddings: s_inputs and the trunk's z, compared array by array
+        ("6mrr-embeddings", [f"--sequence={SEQ_6MRR}", "--seed=7", "--save-embeddings"]),
+    ],
+    # AlphaFold 2's --save-embeddings: the last pass's single and pair, as its structure module reads them
+    "af2": [
+        ("6mrr-embeddings", ["--model=model_1_ptm", f"--sequence={SEQ_6MRR}", "--save-embeddings"]),
+        ("5caj-msa-embeddings", ["--model=model_1_ptm", f"--sequence={SEQ_5CAJ}", A3M, "--save-embeddings"]),
     ],
     # AF3's sampler variants on 6MRR from its sequence: the trunk is the same input on both, so the difference is the
     # sampler's arithmetic and the usual Metal-against-CUDA drift; each case's control is "6mrr" (or "6mrr-12")
@@ -50,6 +57,7 @@ CASES = {
         ("boltz2-6mrr-multistep", ["--model=boltz2", f"--sequence={SEQ_6MRR}", "--seed=7", "--update=multistep"]),
         # --motif: the crystal's N, CA, C over residues 20-34 (af3/check_motif.py writes the same lines)
         ("6mrr-motif", [f"--sequence={SEQ_6MRR}", "--seed=7", f"--motif={FIX / '6mrr-motif-20-34.txt'}"]),
+        ("6mrr-embeddings", [f"--sequence={SEQ_6MRR}", "--seed=7", "--save-embeddings"]),
         ("chai1-6mrr-motif", ["--model=chai1", f"--sequence={SEQ_6MRR}", "--seed=7", f"--motif={FIX / '6mrr-motif-20-34.txt'}"]),
     ],
 }
