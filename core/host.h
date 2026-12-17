@@ -9,6 +9,8 @@
 namespace mt {
 // written to <path>.tmp and renamed into place: a reader never sees part of it
 void writeWhole(const std::string& path, const void* data, size_t bytes);
+// --frames=<dir>: made (and its parents) where it is not there, refused by name where it cannot be (cuda/'s framesDirReady)
+bool framesDirReady(const std::string& dir);
 // --save-distogram's file: a float32 NumPy .npy (format 1.0, the header padded to 64 bytes), streamed - opened at
 // <path>.tmp with its header, appended to, and renamed into place by closeNpy (cuda/af3's writeNpy, as a stream)
 FILE* openNpy(const std::string& path, const std::vector<size_t>& shape);

@@ -63,17 +63,23 @@ bool msaDrawFlag(const char* f);
 // 3.4.1 and 3.5.0 _run_one_loop), the column mask the fold's; cuda/ef2's msa.cuh. EF2_PASS_MSA: main.mm sets it past
 // msaMaxDepth rows, and the trunk calls it at the top of every pass after the first
 inline uint64_t msaPassSeed(uint64_t seed, int pass) { return seed ^ 0x4d5341ull ^ ((uint64_t)pass * 0x9e3779b97f4a7c15ull); }
-void msaEncode(float* zi, const float* sInputs, int T, int C, int Si, uint64_t seed, int pass = 0);
+// depthLimit, maskRate: --msa-max-depth and --msa-column-mask-rate (0 and -1: the checkpoint's msaMaxDepth and
+// msaColumnMaskRate), as cuda/ef2's msaDraw takes them
+void msaEncode(float* zi, const float* sInputs, int T, int C, int Si, uint64_t seed, int pass = 0, int depthLimit = 0,
+               float maskRate = -1);
 extern std::function<void(float*, int)> EF2_PASS_MSA;
 // the language model's per-pass dropout: biohub's ESMFold2Processor.fold sets 0.3 on every released model over the
 // checkpoints' 0.25 (meta/lmDropout); cuda/ef2's trunk.cuh
 constexpr float EF2_FOLD_LM_DROPOUT = 0.3f;
 // lmZ, seed: the released models' recycle (parcae: f/recycle/decay) reads the language model's pair every pass
-void foldingTrunk(int T, int C, const float* zInit, float*& z, int loops, const float* lmZ = nullptr, uint64_t seed = 0);
+// lmDropout: --lm-dropout, the language model's pair dropped each pass (EF2_FOLD_LM_DROPOUT unless set)
+void foldingTrunk(int T, int C, const float* zInit, float*& z, int loops, const float* lmZ = nullptr, uint64_t seed = 0,
+                  float lmDropout = EF2_FOLD_LM_DROPOUT);
 // the page's contact map: the softmax mass under each pair's threshold - [T * T] on the host
 std::vector<float> contactMap(const float* z, int T, int C);
-// --save-distogram: the distogram head's probabilities [T, T, bins] (the softmax over the bins) as <path>, a .npy
-void saveDistogram(const float* z, int T, int C, const std::string& path);
+// --save-distogram: the distogram head's probabilities [T, T, bins] (the softmax over the bins) as probsPath, and/or
+// --distogram-logits: the logits themselves as logitsPath - one projection, each block written to either (cuda/ef2's)
+void saveDistogram(const float* z, int T, int C, const std::string& logitsPath, const std::string& probsPath);
 
 // ---------------------------------------------------------------- the atoms (atoms.mm)
 struct AtomCtx { int A, C, heads, hidden; const float* mask; const float* cosT; const float* sinT;
@@ -120,11 +126,19 @@ std::vector<float> sample(const Denoiser& d, const SamplerSettings& s, uint64_t 
 // ---------------------------------------------------------------- the confidence head (confidence.mm)
 // chainPair [nc][nc] / chainPtm / chainIptm: AlphaFold 3's chain-level scores (cpp/featurise/ptm.h, every port's), the
 // chains by asym id; ptm and iptm ESMFold2's own (every token an anchor, d0 from every token)
-struct Confidence { std::vector<float> plddtAtom, plddtToken, pae; std::vector<double> chainPair, chainPtm, chainIptm; double ptm, iptm, meanPlddt; };
+// pairChainsIptm [nc][nc]: ESMFold2's own pair_chains_iptm[c][a] - the best anchor in chain a over chain c, on the global
+// d0 even on the diagonal - only with `scores` (--confidence-arrays), cuda/ef2's
+struct Confidence { std::vector<float> plddtAtom, plddtToken, pae, pairChainsIptm; std::vector<double> chainPair, chainPtm, chainIptm;
+                    double ptm, iptm, meanPlddt; };
 // (the trunk's pair is read once, then given back: zTrunk is null after)
-Confidence confidenceHead(int T, int A, float*& zTrunk, const float* sInputs, int Si, const float* xDevice);
+Confidence confidenceHead(int T, int A, float*& zTrunk, const float* sInputs, int Si, const float* xDevice, bool scores = false);
 
 // ---------------------------------------------------------------- output (output.mm)
 void writePdb(const std::string& templatePath, const std::string& out, const std::vector<float>& x,
               const std::vector<float>* bfactor = nullptr);
 void writeConfidences(const std::string& pdb, int T, const Confidence& conf, const std::vector<float>& contacts);
+// a fold's files are named <stem>_*: --out less its .pdb or .cif (a CIF fold wrote export.cif_confidences.json; cuda/ef2's)
+inline std::string outStem(const std::string& out) {
+  const bool ext = out.size() > 4 && (!out.compare(out.size() - 4, 4, ".pdb") || !out.compare(out.size() - 4, 4, ".cif"));
+  return ext ? out.substr(0, out.size() - 4) : out;
+}

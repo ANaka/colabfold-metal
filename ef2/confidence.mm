@@ -10,7 +10,7 @@
 #include "ef2.h"
 #include <cmath>
 
-Confidence confidenceHead(int T, int A, float*& zTrunk, const float* sInputs, int Si, const float* xDevice) {
+Confidence confidenceHead(int T, int A, float*& zTrunk, const float* sInputs, int Si, const float* xDevice, bool scores) {
   struct Restore { bool was = HALF_GEMM; ~Restore() { HALF_GEMM = was; } } restore;
   HALF_GEMM = false;
   int C = dimOf("f/confidence/sToZ", 1), Cs = dimOf("f/confidence/poolingOutput", 1);
@@ -138,6 +138,21 @@ Confidence confidenceHead(int T, int A, float*& zTrunk, const float* sInputs, in
   double ptm = -1e30, iptm = -1e30;
   for (int i = 0; i < T; ++i) { ptm = std::max(ptm, (double)rows[2 * i]); iptm = std::max(iptm, (double)rows[2 * i + 1]); }
   out.ptm = ptm; out.iptm = iptm;
+  if (scores) {   // --confidence-arrays: pair_chains_iptm[c][a], each anchor's global TM terms summed over each chain (cuda/ef2's)
+    const ptm::Layout L = ptm::layout(asym.data(), nullptr, T);
+    const int nc = L.nc();
+    const std::vector<float> tm = download(tmD, P);
+    out.pairChainsIptm.assign((size_t)nc * nc, 0.f);
+    std::vector<double> sums(nc);
+    for (int i = 0; i < T; ++i) {
+      std::fill(sums.begin(), sums.end(), 0.0);
+      for (int j = 0; j < T; ++j) sums[L.of[j]] += tm[(size_t)i * T + j];
+      for (int k = 0; k < nc; ++k) {
+        float& s = out.pairChainsIptm[(size_t)k * nc + L.of[i]];
+        s = std::max((float)(sums[k] / L.count[k]), s);
+      }
+    }
+  }
   {   // the chain-level scores as AlphaFold 3 defines them (ptm.h): its INTERFACE term (d0 from the pair's own chains),
       // anchored on the tokens with frames - taken on the host off the logits (unified memory), for a complex only: one
       // chain's interface d0 is every token's and its tokens all polymer, so its chain pTM is the pTM

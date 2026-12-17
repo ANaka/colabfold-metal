@@ -67,8 +67,17 @@ folds"):
   `--seed`, `--steps`, `--samples`, `--recycles` and the like (each port's `--help` lists them), and they win over the
   command's. A line that fails is reported by its line number and skipped, and the batch exits 1.
 - `--serve=<dir>` keeps a model loaded for each `./cf-<port> --server=<dir> --job=... --out=...` to fold warm.
-- A setting this port does not have (`--relax`, `--motif`, `--save-embeddings`, ESMFold2's inference options) is
-  refused on a line, as it is on a single fold.
+- A setting this port does not have (`--relax`, `--motif`, `--save-embeddings`, AF3's `--schedule-split` and
+  `--multistep-below`) is refused on a line, as it is on a single fold.
+
+`cf-ef2` takes colabfold-cuda's ESMFold2 inference options (its `ef2/README.md`, "Inference options"; `--help` lists
+them): `--lm-mask-rate=P` masks ESM-C's input residues once from the seed, `--lm-dropout=P` sets the released 6B models'
+per-pass dropout of the language model's pair (0.3), and on `--model=ef2`/`ef2.1` `--msa-max-depth=N` and
+`--msa-column-mask-rate=P` override the alignment draw's depth and column mask. The draws are CUDA's from the same seed -
+the alignment's row order too, which `std::shuffle` gave differently on a Mac until this port took libstdc++'s
+(`ef2/shuffle.h`, held to g++'s by `ef2/check_shuffle.sh`). `--distogram-logits` writes `<stem>_distogram_logits.npy`
+(tokens x tokens x bins, before the softmax) and `--confidence-arrays` `<stem>_plddt.npy`, `_pae.npy`, `_ptm.npy`,
+`_iptm.npy` and the directional `_pair_chains_iptm.npy`. `python3 ef2/check_inference.py [--full]` checks them.
 
 `./cf-af2 --use-dropout --seed=N` samples an AlphaFold 2 monomer with ColabFold's inference-time dropout (`eval_dropout`:
 the extra MSA, Evoformer and template stacks, fresh masks each pass), off by default. Its masks are colabfold-cuda's,

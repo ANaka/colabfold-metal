@@ -34,6 +34,8 @@ struct FillFArgs { DP(float) out; u64 n; float v; uint pad; };
 // the released models' recycle (parcae): the initial state, the language model's pair dropped out, the decay update
 struct TruncNormalArgs { DP(float) z; u64 n; u64 seed; float std; uint pad; };
 struct DropoutArgs { CP(float) in; DP(float) out; u64 n; u64 seed; u64 stream; float p; uint pad; };
+// --lm-mask-rate: ESM-C's input rows masked (<mask>, 32) with probability p, special tokens (ids 0-2) kept
+struct MaskLmArgs { CP(int) ids; DP(int) masked; u64 seed; uint rows; float p; };
 struct DecayArgs { DP(float) z; CP(float) y; CP(float) decay; u64 n; uint C, pad; };
 // the full ESMFold2's MSA encoder (trunk.mm msaEncode; cuda/ef2's msa.cuh)
 struct MsaEmbedArgs { CP(int) rows; CP(float) del; CP(float) mask; CP(float) E; CP(float) fromInputs; DP(float) m; u64 count; uint T, C; };

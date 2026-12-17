@@ -416,6 +416,11 @@ kernel void ef2_dropout(LF_ARGS(DropoutArgs)) {
   ulong t = LF_INDEX;
   if (t < a.n) a.out[t] = ef2_uniform01(a.seed, a.stream, t) < a.p ? 0.f : a.in[t] / (1.f - a.p);
 }
+// --lm-mask-rate: cuda/ef2's maskLmK, the same draw (stream 0x4c4d), so a seed masks the same rows on both
+kernel void ef2_mask_lm(LF_ARGS(MaskLmArgs)) {
+  ulong i = LF_INDEX;
+  if (i < a.rows) a.masked[i] = a.ids[i] > 2 && ef2_uniform01(a.seed, 0x4c4d, i) < a.p ? 32 : a.ids[i];
+}
 // ---------------------------------------------------------------- the full ESMFold2's MSA encoder (cuda/ef2's msa.cuh)
 // a row's one-hot where its column is live, the two deletion features always, plus the projected s_inputs
 kernel void ef2_msa_embed(LF_ARGS(MsaEmbedArgs)) {
