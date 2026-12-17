@@ -216,8 +216,15 @@ struct SamplerOptions {
   double stepScale = 0;        // --step-scale=S (0: the model's own - AF3's 1.5, chai-1's 2)
   bool scheduleGiven = false;  // --schedule= said (chai-1's default schedule is its own, not the geometric one)
   bool given = false;          // a flag set one
+  // --update=multistep: the exponential step on DPM-Solver++ 2M's extrapolation from the previous prediction;
+  // --multistep-below=<A>: only at steps whose noise level is below A (plain exponential above). Measured on CUDA, NOT
+  // a default: everywhere it moves chains, below 4 A it keeps them and helps ligands a little (cuda/af3 sampler.cuh)
+  bool multistep = false; double multistepBelow = 1e30;
+  // --schedule-split=<A>:<K>: the geometric schedule in two segments, K steps down to A and the rest below
+  double splitAt = 0; int splitAbove = 0;
 };
-// a SamplerOptions flag (--schedule=karras|geometric, --update=euler|exponential, --no-churn, --step-scale=S) read into
+// a SamplerOptions flag (--schedule=karras|geometric, --update=euler|exponential|multistep, --no-churn, --step-scale=S,
+// --multistep-below=A, --schedule-split=A:K - cuda/af3's diffusionFlag) read into
 // `o`; false for any other flag, and an unknown value refused by name
 // (bad: where an unknown value is said and recorded rather than ending the process - a resident server's job fails, not
 // the server)

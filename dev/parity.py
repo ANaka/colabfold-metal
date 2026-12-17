@@ -37,6 +37,18 @@ CASES = {
         ("5caj-6b-msa-options", ["--model=ef2", f"--sequence={SEQ_5CAJ}", A3M, "--seed=7", "--msa-max-depth=64",
                                  "--msa-column-mask-rate=0.2", "--lm-dropout=0.1", *ARRAYS]),
     ],
+    # AF3's sampler variants on 6MRR from its sequence: the trunk is the same input on both, so the difference is the
+    # sampler's arithmetic and the usual Metal-against-CUDA drift; each case's control is "6mrr" (or "6mrr-12")
+    "af3": [
+        ("6mrr", [f"--sequence={SEQ_6MRR}", "--seed=7"]),
+        ("6mrr-split", [f"--sequence={SEQ_6MRR}", "--seed=7", "--schedule-split=4:10"]),
+        ("6mrr-multistep", [f"--sequence={SEQ_6MRR}", "--seed=7", "--update=multistep"]),
+        ("6mrr-12", [f"--sequence={SEQ_6MRR}", "--seed=7", "--steps=12"]),
+        ("6mrr-12-multistep", [f"--sequence={SEQ_6MRR}", "--seed=7", "--steps=12", "--update=multistep"]),
+        ("6mrr-12-multistep-below4", [f"--sequence={SEQ_6MRR}", "--seed=7", "--steps=12", "--update=multistep",
+                                      "--multistep-below=4"]),
+        ("boltz2-6mrr-multistep", ["--model=boltz2", f"--sequence={SEQ_6MRR}", "--seed=7", "--update=multistep"]),
+    ],
 }
 
 

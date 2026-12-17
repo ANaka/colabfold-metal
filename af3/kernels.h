@@ -137,9 +137,15 @@ struct DenoiseOutArgs { CP(float) x; CP(float) upd; CP(int) q2tIdx; CP(float) q2
                         u64 total, atoms, q1; float skip, out, eulerScale; uint pad; };
 // the sampler
 struct InitNoiseArgs { DP(float) x; CP(u64) seeds; u64 n3, total; float scale; uint pad; };
-struct AugmentArgs { DP(float) x; DP(float) noisy; CP(float) mask; CP(float) c; CP(float) rot; CP(u64) seeds; u64 atoms, total; uint step;
+// c: where each sample's centroid is written (--update=multistep), or null
+struct AugmentArgs { DP(float) x; DP(float) noisy; CP(float) mask; DP(float) c; CP(float) rot; CP(u64) seeds; u64 atoms, total; uint step;
                      float injected; };
 struct EulerArgs { DP(float) x; CP(float) noisy; CP(float) den; u64 n; float scale; uint pad; };
+// --update=multistep (cuda/af3's multistepK): x = noisy + scale (noisy - ((1 + w) d - w previous')), previous' the
+// previous prediction moved into this step's frame (the augmentation's rotation and shift about centroid c); then
+// previous = d
+struct MultistepArgs { DP(float) x; CP(float) noisy; CP(float) den; DP(float) prev; CP(float) mask; CP(float) c; CP(float) rot;
+                       u64 atoms, total; float scale, w; };
 // boltz2's realign, a sample a threadgroup: noisy rigid-aligned onto the denoiser's answer over the weighted atoms, and
 // the Euler step from there - out = aligned + coef (aligned - target)
 struct RigidAlignArgs { CP(float) noisy; CP(float) target; CP(float) w; DP(float) out; u64 atoms; float coef; uint pad; };

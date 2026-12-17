@@ -94,3 +94,48 @@ Found and NOT fixed - a gap this list does not have: **`cf-ef2 --out=x.cif` writ
 where CUDA's ef2 writes mmCIF (`ef2/src/sampler.cuh` `writeStructure`, through `cpp/structure.h`); `cf-af3` on Metal
 writes mmCIF, and `cf-af2` looks like ef2 (its stems strip `.pdb` only, `af2/main.mm` ~376 and ~397).
 
+### 3. AF3's sampler variants (M2, 2026-12-17)
+
+`--schedule-split=<A>:<K>`, `--multistep-below=<A>`, and the `--update=multistep` they belong with (CUDA's
+`diffusionFlag` takes it as an `--update=` value, so Metal had no way to ask for the update `--multistep-below` limits).
+Ported line for line from `af3/src/sampler.cuh`: the flags in `samplerFlag` (so the cold fold, each served job - reset
+from the server's own - and a `--batch` line take them), the split schedule, the weight `w = h / (2 hPrev)` and its
+guards, and `multistepK` as `af3_multistep`. `af3_augment` now stores each sample's centroid where asked, which the
+multistep kernel needs to carry the previous prediction into the step's frame. Multistep runs the denoiser unfused
+(its prediction kept) and steps after; boltz2's realigning sampler aligns the noisy copy first, as CUDA's does. Chai-1
+refuses all three and a model whose schedule ends its own way refuses the split, with CUDA's sentences. Out of
+`notHere` (colabfold-cpp `metal-af3-sampler`, stacked on #31).
+
+- **`af3/check_sampler.py`** passes. Its identities hold exactly (rms 0.0000): a split at the level the plain schedule
+  reaches at step K is the plain fold; multistep with `--multistep-below=0` (w always 0) is the plain fold, through the
+  unfused path, on af3 and on boltz2; `--update=exponential` after `--update=multistep` is byte-identical to the
+  default; a `--batch` setting them matches the cold folds. Refusals: chai-1 (both), boltz2's split, four malformed
+  splits, a split with K >= steps.
+- 🔴 **At the default 25 steps, `--multistep-below` above ~1 A changes nothing**, and that is CUDA's arithmetic, not a
+  gap: churn multiplies a level by 1.8 above 1 A, the 25-step levels fall by only 1.68x a step, so `h > 2 hPrev` and w
+  is held at 0 on every churned step. Multistep acts from 1.1 A down (w 0.23, then 0.5). At 12 steps the levels fall
+  2.9x a step and w is 0.77 on every churned step - which is where CUDA measured it moving chains. Metal, 6MRR seed 7:
+
+  | 6MRR, af3 (CA RMSD to the crystal) | 25 steps | 12 steps |
+  |---|---:|---:|
+  | default | 1.032 | 0.758 |
+  | `--update=multistep` | 1.030 | 0.979 |
+  | `--update=multistep --multistep-below=4` | 1.030 | 0.747 |
+  | `--schedule-split=4:10` | 0.689 | |
+
+  (`--recycles=1`, from `af3/check_sampler.py`; boltz2 0.494 -> 0.602 with multistep.) The direction is CUDA's -
+  "everywhere it moves chains (af3's crystals 1.106 -> 1.344 A at 12 steps), below 4 A it keeps them" - on one target.
+- **The gate**: 42 of 42 at this Mac's baselines, 20 of 20 batched. No default moved.
+- **Against CUDA: not yet.** `dev/parity.py af3` folds seven cases (the default, the split, multistep at 25 and 12
+  steps, multistep below 4 A at 12, boltz2 with multistep). Metal's, at the binary's own defaults:
+
+  | case | CA RMSD to 6MRR |
+  |---|---:|
+  | 6mrr | 2.285 |
+  | 6mrr-split | 0.840 |
+  | 6mrr-multistep | 2.285 |
+  | 6mrr-12 | 0.716 |
+  | 6mrr-12-multistep | 0.958 |
+  | 6mrr-12-multistep-below4 | 0.706 |
+  | boltz2-6mrr-multistep | 0.437 |
+

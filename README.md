@@ -67,8 +67,14 @@ folds"):
   `--seed`, `--steps`, `--samples`, `--recycles` and the like (each port's `--help` lists them), and they win over the
   command's. A line that fails is reported by its line number and skipped, and the batch exits 1.
 - `--serve=<dir>` keeps a model loaded for each `./cf-<port> --server=<dir> --job=... --out=...` to fold warm.
-- A setting this port does not have (`--relax`, `--motif`, `--save-embeddings`, AF3's `--schedule-split` and
-  `--multistep-below`) is refused on a line, as it is on a single fold.
+- A setting this port does not have (`--relax`, `--motif`, `--save-embeddings`) is refused on a line, as it is on a
+  single fold.
+
+`cf-af3` takes colabfold-cuda's experimental sampler variants (its `af3/README.md`; not defaults): `--update=multistep`
+(the exponential step on DPM-Solver++ 2M's extrapolation from the previous prediction), `--multistep-below=<A>` (only
+at noise levels under A), and `--schedule-split=<A>:<K>` (the geometric schedule in two segments, K steps down to A).
+Chai-1 refuses all three, and a model whose schedule ends its own way (boltz2, Protenix, OpenDDE, IntelliFold-2, Mol-1)
+refuses the split. `python3 af3/check_sampler.py` checks them.
 
 `cf-ef2` takes colabfold-cuda's ESMFold2 inference options (its `ef2/README.md`, "Inference options"; `--help` lists
 them): `--lm-mask-rate=P` masks ESM-C's input residues once from the seed, `--lm-dropout=P` sets the released 6B models'
