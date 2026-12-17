@@ -302,6 +302,13 @@ int foldMain(int argc, char** argv) {
         else if (!f.compare(0, 9, "--frames=")) j.frames = f.substr(9);
         else if (f == "--save-distogram") j.saveDistogram = true;
         else if (msaDrawFlag(f.c_str())) {}
+        else if (f == "--fast") {}         // (the only path this port has)
+        else {     // 🔴 refused by name: a flag this loop did not know folded as though it were not there
+          fprintf(stderr, "%s: not a flag a served fold takes - a job sets the fold's own settings (--out, --seed, "
+                          "--steps, --passes, --defaults, the sampler's, --frames, --save-distogram, --msa-draw); the rest "
+                          "are the server's, given when it starts\n", f.c_str());
+          return 1;
+        }
       }
       if (badFlag) return 1;               // (the job fails; the server stays up)
       if (jobDefaults && !jobPasses) j.passes = RUN_DEFAULT_PASSES;

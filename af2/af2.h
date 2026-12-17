@@ -52,14 +52,26 @@ struct Trunk {
   const float* normOf[2] = {};  // the outer product's mask norm, per stack (main, extra): the mask it was taken of this pass
   struct { half *msa = nullptr, *extra = nullptr, *pair = nullptr; } h;   // the evoformer's half activations, where used
 };
+// --use-dropout (main.mm): ColabFold's eval_dropout on the monomer's extra MSA, Evoformer and template stacks, this
+// pass's keep masks (cuda/af2's dropout.cuh: a block's four pair sites [L][pairC] each, then the MSA row's [L][msaC]);
+// none drawn, null, and every update adds straight into its residual as before
+enum DropSite { DropOutgoing, DropIncoming, DropStarting, DropEnding, DropMsaRow };
+struct DropMasks {
+  unsigned char* data = nullptr; size_t stride = 0; int L = 0, pairC = 0, msaC = 0, count = 0;
+  const unsigned char* site(int blk, DropSite s) const {
+    return data ? data + (size_t)blk * stride + (size_t)s * L * pairC : nullptr;
+  }
+};
+extern DropMasks DROP_EXTRA, DROP_MAIN, DROP_TEMPLATE;
 void embed(Trunk& t, int pass, const float* prevMsaRow, const float* prevPos);
 void evoformerBlock(Trunk& t, bool extraStack, int blk, const std::string& nextPairNorm = "", int nextPairBlk = 0);
 // the pair modules, shared with the template stacks
 // nextNorm: the next update's pair norm, emitted by this one's last GEMM where the matrix units run it
+// keep: this update's dropout mask (DropMasks::site), its update then added masked and rescaled (and no next norm emitted)
 void triangleMultiplication(float* pair, const float* pairMask, int L, int C, const std::string& S, int blk, bool outgoing,
-                            const std::string& nextNorm = "");
+                            const std::string& nextNorm = "", const unsigned char* keep = nullptr);
 void triangleAttention(float* pair, const float* pairMask, int L, int C, const std::string& S, int blk, bool starting, bool pairOnes,
-                       const std::string& nextNorm = "");
+                       const std::string& nextNorm = "", const unsigned char* keep = nullptr);
 void transition(float* x, size_t rows, int C, const std::string& T, int blk,
                 const std::string& nextNorm = "", int nextBlk = 0);
 

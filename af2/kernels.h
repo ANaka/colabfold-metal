@@ -28,6 +28,11 @@ struct MaskNormArgs { CP(float) mask; DP(float) norm; uint S, L; };
 struct GlobalAttnArgs { CP(half) xn; CP(float) kv; CP(float) mask; CP(half) qw; DP(float) avg; uint S, L, C, H, D, pad; };
 struct GlobalGateArgs { CP(float) avg; CP(float) gate; DP(half) out; uint S, L, W, pad; };
 struct VgGateArgs { CP(half) vg; DP(half) out; uint rows, W; };
+// --use-dropout (main.mm): a stack's keep masks for one pass, `count` blocks of `stride` bytes (cuda/af2 dropout.cuh's
+// drawK), and a residual += its retained update, rescaled (addK there)
+struct DropDrawArgs { DP(uchar) masks; uint seed, pass, stack, L, pairC, stride, count, pad; };
+struct DropAddArgs { DP(float) x; CP(float) u; CP(uchar) keep; u64 n; uint LC, C, ending; float scale; };
+struct DropAddHArgs { DP(half) x; CP(half) u; CP(uchar) keep; u64 n; uint LC, C, ending; float scale; };
 
 // ---------------------------------------------------------------- templates
 struct TmplPairArgs { CP(int) aatype; CP(float) pos; CP(float) mask; CP(float) w0; CP(float) w1; CP(float) w2; CP(float) w3;

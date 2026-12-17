@@ -448,6 +448,42 @@ kernel void af2_vg_gate(LF_ARGS(VgGateArgs)) {
   a.out[t] = (half)((float)vg[w] * lf_sigmoid((float)vg[a.W + w]));
 }
 
+// ---------------------------------------------------------------- inference-time dropout (--use-dropout)
+// cuda/af2's dropout.cuh, bit for bit: a block's mask is [4 pair sites][L][pairC] then the MSA row's [L][msaC], one byte a
+// residue x channel; Philox4x32-10 counter (element / 4, site, block, pass), key (seed, 0xaf200000 + stack), so the same
+// seed draws the same masks as cuda/af2 does. Drops 25% (pair sites) or 15% (the MSA row attention)
+kernel void af2_dropout_draw(LF_ARGS(DropDrawArgs)) {
+  const ulong t = LF_INDEX; const uint q = a.stride >> 2;
+  if (t >= (ulong)q * a.count) return;
+  const uint blk = (uint)(t / q), i = ((uint)t - blk * q) * 4, LP = a.L * a.pairC;
+  const uint site = min(i / LP, 4u);
+  uint4 ctr = uint4((i - site * LP) / 4, site, blk, a.pass);
+  uint2 key = uint2(a.seed, 0xaf200000u + a.stack);
+  for (int r = 0; r < 10; ++r) {
+    const uint lo0 = 0xD2511F53u * ctr.x, hi0 = mulhi(0xD2511F53u, ctr.x);
+    const uint lo1 = 0xCD9E8D57u * ctr.z, hi1 = mulhi(0xCD9E8D57u, ctr.z);
+    ctr = uint4(hi1 ^ ctr.y ^ key.x, lo1, hi0 ^ ctr.w ^ key.y, lo0);
+    key.x += 0x9E3779B9u; key.y += 0xBB67AE85u;
+  }
+  const uint cut = site == 4 ? 0x26666666u : 0x40000000u;
+  device uchar* m = a.masks + (ulong)blk * a.stride + i;
+  m[0] = ctr.x >= cut; m[1] = ctr.y >= cut; m[2] = ctr.z >= cut; m[3] = ctr.w >= cut;
+}
+// x[r][i][c] += keep ? scale u : 0, the mask shared over the leading axis (keep[i][c]) or, the ending node's, over the
+// second (keep[r][c])
+kernel void af2_dropout_add(LF_ARGS(DropAddArgs)) {
+  const ulong t = LF_INDEX;
+  if (t >= a.n) return;
+  const ulong k = a.ending ? t / a.LC * a.C + t % a.C : t % a.LC;
+  if (a.keep[k]) a.x[t] = fma(a.scale, a.u[t], a.x[t]);
+}
+kernel void af2_dropout_add_h(LF_ARGS(DropAddHArgs)) {     // (the scaled update rounded to half, then the add: __hmul_rn, __hadd)
+  const ulong t = LF_INDEX;
+  if (t >= a.n) return;
+  const ulong k = a.ending ? t / a.LC * a.C + t % a.C : t % a.LC;
+  if (a.keep[k]) a.x[t] = (half)((float)a.x[t] + (float)(half)((float)a.u[t] * a.scale));
+}
+
 // ---------------------------------------------------------------- templates
 // the multimer's template pair inputs, summed through their linears into act [L, L, 64] (a threadgroup a pair):
 // 0 dgram(39) . 1 pseudo-beta mask . 2 aatype_j(22) . 3 aatype_i(22) . 4-6 unit vector . 7 backbone mask

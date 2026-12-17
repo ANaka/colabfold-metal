@@ -2,12 +2,13 @@
 // DeepMind's checkpoint as af3-any-model publishes it (alphafold2/<model>.<storage>.bin.zst) read through the weight walk.
 //
 //   cf-af2 <input dir> --weights=<dir> [--out=fold.pdb] [--recycles=N] [--tolerance=A]
-//   [--raw-confidences]
+//   [--raw-confidences] [--use-dropout [--seed=N]]
 #include "af2.h"
 #include "af2_weights.h"
 #include "host.h"
 #include "weights_dir.h"   // --weights=, and its old names rewritten
 #include "standalone_api.h"
+#include "af2_seed.h"   // (--seed=N for --use-dropout, parsed as cuda/af2 and the featuriser parse it)
 #include "ptm.h"   // (cpp/featurise/ptm.h: AF3's chain-level scores, every port's definition)
 #include <dirent.h>
 #include <fcntl.h>
@@ -121,7 +122,30 @@ std::string pdbText(const std::vector<float>& pos, const std::vector<float>& pld
 // (Below ~600 residues the fold's fixed costs dominate and the estimate reads up to 10% under; it is the long folds it
 // decides.)
 static const double AF2_MSA_FACTOR = 2.2, AF2_PAIR_FACTOR = 4.7;
-int foldInput(const std::string& dir, const std::string& out, int recycles) {
+// --use-dropout: ColabFold's eval_dropout for the monomer (cuda/af2's, colabfold-cuda #40), off by default. --seed=N, else
+// the prepared input's meta/dropout_seed (the featuriser's --use-dropout), else 0; fresh masks every pass
+struct DropoutOptions {
+  bool enabled = false;
+  long long seed = -1;
+  bool setSeed(const char* s) {
+    if (lf::parseAf2DropoutSeed(s, seed)) return true;
+    fprintf(stderr, "expected one --seed=N between 0 and 4294967295\n");
+    return false;
+  }
+};
+// a stack's masks, `blocks` of them (L x (4 pairC + msaC) bytes each), drawn by af2_dropout_draw
+static DropMasks dropMasks(int L, int pairC, int msaC, int blocks) {
+  DropMasks m; m.L = L; m.pairC = pairC; m.msaC = msaC; m.count = blocks;
+  m.stride = (size_t)L * (4 * pairC + msaC);
+  if (blocks > 0) m.data = allocT<unsigned char>(m.stride * blocks);
+  return m;
+}
+static void drawDropMasks(const DropMasks& m, unsigned seed, int pass, unsigned stack) {
+  if (m.data)
+    run1d("af2_dropout_draw", m.stride / 4 * m.count, DropDrawArgs{m.data, seed, (uint)pass, stack, (uint)m.L, (uint)m.pairC,
+                                                                     (uint)m.stride, (uint)m.count, 0});
+}
+int foldInput(const std::string& dir, const std::string& out, int recycles, DropoutOptions dropout = {}) {
   double t0 = now();
   Trunk t{};
   t.L = (int)M.meta("meta/tokens"); t.N = (int)M.meta("meta/msa_rows"); t.E = (int)M.meta("meta/extra_rows");
@@ -132,6 +156,14 @@ int foldInput(const std::string& dir, const std::string& out, int recycles) {
   if (!multimer && templates > 0 && !monomerTemplates)
     die("this checkpoint has no template embedder (models 3 to 5 are template-free): fold without --template");
   if ((multimer || monomerTemplates) && M.has("w/evoformer/template_single_embedding/weights")) t.T = templates;
+  if (dropout.enabled && multimer) { fprintf(stderr, "--use-dropout is supported only for AF2 monomers\n"); return 1; }
+  if (!dropout.enabled && dropout.seed >= 0) { fprintf(stderr, "--seed on prepared features requires --use-dropout\n"); return 1; }
+  unsigned dropSeed = 0;
+  if (dropout.enabled) {
+    const double v = dropout.seed >= 0 ? (double)dropout.seed : M.meta("meta/dropout_seed", 0);
+    if (!(v >= 0 && v <= 4294967295. && std::floor(v) == v)) { fprintf(stderr, "invalid meta/dropout_seed in prepared input\n"); return 1; }
+    dropSeed = (unsigned)v;
+  }
   int passes = (int)M.meta("meta/passes");
   if (recycles >= 0) passes = std::min(passes, recycles + 1);
   float positionScale = (float)M.meta("meta/position_scale");
@@ -149,6 +181,13 @@ int foldInput(const std::string& dir, const std::string& out, int recycles) {
   printf("AF2 %s: %d residues, %d MSA rows, %d extra, %d passes\n", multimer ? "multimer" : "monomer", L, t.N, t.E, passes);
   int extraBlocks = (int)dimW("evoformer/extra_msa_stack/msa_transition/transition1/weights", 0);
   int mainBlocks = (int)dimW("evoformer/evoformer_iteration/msa_transition/transition1/weights", 0);
+  if (dropout.enabled) {      // (cuda/af2's three stacks: Extra 0, Main 1, Template 2 - the key's low bits)
+    DROP_EXTRA = dropMasks(L, 128, 64, extraBlocks);
+    DROP_MAIN = dropMasks(L, 128, 256, mainBlocks);
+    const std::string PS = "evoformer/template_embedding/single_template_embedding/template_pair_stack/__layer_stack_no_state/";
+    if (monomerTemplates) DROP_TEMPLATE = dropMasks(L, 64, 0, templates * (int)dimW(PS + "pair_transition/transition1/weights", 0));
+    printf("dropout on: seed %u\n", dropSeed);
+  }
   const bool distogram = M.has("w/distogram_head/half_logits/weights");
   if (SAVE_DISTOGRAM && !distogram) { fprintf(stderr, "--save-distogram: this checkpoint has no distogram head\n"); return 1; }
   std::vector<int> aatype(M.hostI("aatype"), M.hostI("aatype") + L), ri(M.hostI("residue_index"), M.hostI("residue_index") + L),
@@ -172,6 +211,27 @@ int foldInput(const std::string& dir, const std::string& out, int recycles) {
     size_t mn = (size_t)(t.N + t.T) * L * 256, en = (size_t)std::max(t.E, 1) * L * 64;
     const bool reclaim = (mn + pairs * 128 + en) * 4 >= (64u << 20) || memoryReport();
     if (pass > 0 && reclaim) releaseScratch({"sm.", "head."});
+    drawDropMasks(DROP_EXTRA, dropSeed, pass, 0);
+    drawDropMasks(DROP_MAIN, dropSeed, pass, 1);
+    drawDropMasks(DROP_TEMPLATE, dropSeed, pass, 2);
+#ifdef AF2_DROPOUT_TEST
+    // (a TEST BUILD's only - LOCALFOLD_METAL_OPT="-O2 -DAF2_DROPOUT_TEST" bash build.sh af2 - as cuda/af2's
+    // dropout_test.cuh: AF2_TEST_MASKS=<dir> folds with a reference's own masks, <dir>/masks-<pass>.bin, the extra,
+    // main and template stacks' blocks in this layout, as colabfold-cuda's af2/dropout_oracle.py saves ColabFold's
+    // draws. A shipped binary reads no environment variable.)
+    if (const char* dir = dropout.enabled ? getenv("AF2_TEST_MASKS") : nullptr) {
+      std::ifstream f(std::string(dir) + "/masks-" + std::to_string(pass) + ".bin", std::ios::binary);
+      std::vector<char> raw((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+      size_t at = 0;
+      for (DropMasks* m : {&DROP_EXTRA, &DROP_MAIN, &DROP_TEMPLATE}) {
+        const size_t n = m->stride * m->count;
+        if (n && at + n <= raw.size()) upload(m->data, raw.data() + at, n);
+        at += n;
+      }
+      if (at != raw.size()) die("%s/masks-%d.bin: %zu bytes, this fold's masks %zu", dir, pass, raw.size(), at);
+      printf("dropout: pass %d's masks from %s\n", pass, dir);
+    }
+#endif
     embed(t, pass, prevRow, prevPos);
     if (multimer) templateEmbedding(t.pair, t.pairMask, L);
     else if (monomerTemplates) templateEmbeddingMonomer(t.pair, t.pairMask, L, templates);
@@ -418,8 +478,10 @@ int foldInput(const std::string& dir, const std::string& out, int recycles) {
   mt::sync();
   for (const void* p : {(const void*)t.msa, (const void*)t.extra, (const void*)t.pair, (const void*)t.pairMask, (const void*)t.msaMask,
                         (const void*)t.extraMask, (const void*)prevRow, (const void*)prevPos, (const void*)single,
-                        (const void*)plddtLogits, (const void*)paeD, (const void*)tmD})
-    release(p);
+                        (const void*)plddtLogits, (const void*)paeD, (const void*)tmD,
+                        (const void*)DROP_EXTRA.data, (const void*)DROP_MAIN.data, (const void*)DROP_TEMPLATE.data})
+    if (p) release(p);
+  DROP_EXTRA = DROP_MAIN = DROP_TEMPLATE = DropMasks{};
   releaseScratch();
   return 0;
 }
@@ -427,8 +489,9 @@ int foldInput(const std::string& dir, const std::string& out, int recycles) {
 
 bool DETACH = false;
 int foldMain(int argc, char** argv) {
-  if (argc < 2) { fprintf(stderr, "usage: cf-af2 <input dir> --weights=<dir> [--out=fold.pdb] [--recycles=N]\n"); return 1; }
+  if (argc < 2) { fprintf(stderr, "usage: cf-af2 <input dir> --weights=<dir> [--out=fold.pdb] [--recycles=N] [--use-dropout [--seed=N]]\n"); return 1; }
   std::string bundleDir, out = "fold.pdb", serveDir;
+  DropoutOptions dropout;
   int recycles = -1; bool waitInput = false, profile = false;
   for (int i = 2; i < argc; ++i) {
     const char* a = argv[i];
@@ -442,6 +505,8 @@ int foldMain(int argc, char** argv) {
     else if (!strcmp(a, "--detach-output")) DETACH = true;
     else if (!strcmp(a, "--raw-confidences")) RAW_CONF = true;
     else if (!strcmp(a, "--save-distogram")) SAVE_DISTOGRAM = true;
+    else if (!strcmp(a, "--use-dropout")) dropout.enabled = true;
+    else if (!strncmp(a, "--seed=", 7)) { if (!dropout.setSeed(a + 7)) return 1; }
     else if (!strcmp(a, "--profile")) profile = true;
     else if (!strcmp(a, "--fast") || !strncmp(a, "--warm=", 7)) {}     // (--fast: the only path this port has)
     else if (!strcmp(a, "--exact")) {
@@ -485,20 +550,35 @@ int foldMain(int argc, char** argv) {
                 {"tmpl", "att"}, {"tmpl", "tri"}, {"tmpl", "tr"}, {"tmpl", "ln"},
                 {"mtmpl", "att"}, {"mtmpl", "tri"}, {"mtmpl", "tr"}, {"mtmpl", "ln"}, {"sm", "head"}});
   if (!serveDir.empty()) {
+    // (the server's own settings, every job's start: a job refused part-way through its flags leaves none behind)
+    const double tol0 = TOLERANCE; const bool saveDistogram0 = SAVE_DISTOGRAM, raw0 = RAW_CONF;
     serveJobs("af2", serveDir, [&](const std::string& input, const std::vector<std::string>& flags) {
-      std::string jobOut = "fold.pdb"; int jobRecycles = -1; double tol = TOLERANCE; FRAMES_DIR.clear();
-      const bool saveDistogram0 = SAVE_DISTOGRAM;
+      std::string jobOut = "fold.pdb"; int jobRecycles = -1; FRAMES_DIR.clear();
+      TOLERANCE = tol0; SAVE_DISTOGRAM = saveDistogram0; RAW_CONF = raw0;
+      DropoutOptions jobDropout{dropout.enabled};
       for (auto& f : flags) {
         if (!f.compare(0, 6, "--out=")) jobOut = f.substr(6);
         else if (!f.compare(0, 11, "--recycles=")) jobRecycles = atoi(f.c_str() + 11);
         else if (!f.compare(0, 12, "--tolerance=")) TOLERANCE = atof(f.c_str() + 12);
         else if (!f.compare(0, 9, "--frames=")) FRAMES_DIR = f.substr(9);
         else if (f == "--save-distogram") SAVE_DISTOGRAM = true;
+        else if (f == "--use-dropout") jobDropout.enabled = true;
+        else if (!f.compare(0, 7, "--seed=")) { if (!jobDropout.setSeed(f.c_str() + 7)) return 1; }
+        else if (f == "--raw-confidences") RAW_CONF = true;
+        else if (f == "--fast") {}         // (the only path this port has)
+        else {     // 🔴 refused by name: a flag this loop did not know folded as though it were not there (as cuda/af2)
+          fprintf(stderr, "%s: not a flag a served fold takes - a job sets the fold's own settings (--out, --recycles, "
+                          "--tolerance, --frames, --save-distogram, --raw-confidences, --use-dropout, --seed); the rest are "
+                          "the server's, given when it starts\n", f.c_str());
+          return 1;
+        }
       }
+      // (a server's --seed is the default for the jobs that ask for dropout; a job's own still needs it)
+      if (jobDropout.enabled && jobDropout.seed < 0) jobDropout.seed = dropout.seed;
       M.loadInput(input);
-      int code = foldInput(input, jobOut, jobRecycles);
+      int code = foldInput(input, jobOut, jobRecycles, jobDropout);
       M.unloadInput();
-      TOLERANCE = tol; SAVE_DISTOGRAM = saveDistogram0;
+      TOLERANCE = tol0; SAVE_DISTOGRAM = saveDistogram0; RAW_CONF = raw0;
       return code;
     });
     exit(0);
@@ -512,7 +592,7 @@ int foldMain(int argc, char** argv) {
   }
   M.loadInput(argv[1]);
   printf("loaded in %.2f s\n", now() - tStart);
-  int rc = foldInput(argv[1], out, recycles);
+  int rc = foldInput(argv[1], out, recycles, dropout);
   if (memoryReport()) {
     mt::sync();
     printf("memory: weights %.0f MB, allocated %.0f MB now, peak %.0f MB (%.0f with released buffers in flight)\n",
@@ -527,6 +607,7 @@ int foldMain(int argc, char** argv) {
 
 int main(int argc, char** argv) {
   lf::canonicalWeightsArgs(argc, argv);   // (--bundle=, --int8=, --fold-bundle=, ...: the old names, cpp/featurise/weights_dir.h)
+  lf::standalone::AF2_DROPOUT = true;     // (--use-dropout: this port has it)
   if (argc == 2 && !strcmp(argv[1], "--specs-name")) { printf("%s\n", specsName("af2").c_str()); return 0; }
   if (argc < 2 || !strncmp(argv[1], "--", 2) || !strcmp(argv[1], "-h")) return lf::standalone::main("af2", argc, argv, foldMain);
   return foldMain(argc, argv);
