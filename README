@@ -1,0 +1,1 @@
+parity-a100.tgz: dev/parity.py ef2, af3 and af2 on an A100-SXM4-40GB, colabfold-cuda main 4d3119f3 (cpp a5aae9c). For dev/parity.py --against; not for merging.
