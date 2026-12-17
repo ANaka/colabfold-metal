@@ -523,6 +523,14 @@ int foldMain(int argc, char** argv) {
         else if (!strncmp(a, "--seeds=", 8)) j.seedsArg = a + 8;
         else if (!strcmp(a, "--chai-second-order")) CHAI_SECOND_ORDER = true;
         else if (!strcmp(a, "--save-distogram")) j.saveDistogram = true;
+        else if (!strcmp(a, "--fast")) {}  // (the server's precision: it is the default)
+        else {     // 🔴 refused by name: a flag this loop did not know folded as though it were not there
+          fprintf(stderr, "%s: not a flag a served fold takes - a job sets the fold's own settings (--out, --samples, "
+                          "--steps, --af3-defaults, --defaults, the sampler's, --sigma-max, --frames, --recycles, "
+                          "--recycle-tolerance, --seed, --seeds, --chai-second-order, --save-distogram); the rest are the "
+                          "server's, given when it starts\n", a);
+          return 1;
+        }
       }
       if (badFlag) return 1;               // (the job fails; the server stays up)
       if (jAf3 && jModel) { fprintf(stderr, "--af3-defaults and --defaults are two settings: give one\n"); return 1; }

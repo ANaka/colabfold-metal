@@ -63,6 +63,10 @@ tokens x bins, float32), as AlphaFold 3's `--save_distogram` does. Many AF3 fold
 folds every line (`<out.pdb> <input flags>`) in one process, and `./cf-af3 --serve=<dir>` keeps a model loaded for
 each `./cf-af3 --server=<dir> --job=...` to fold warm.
 
+`./cf-af2 --use-dropout --seed=N` samples an AlphaFold 2 monomer with ColabFold's inference-time dropout (`eval_dropout`:
+the extra MSA, Evoformer and template stacks, fresh masks each pass), off by default. Its masks are colabfold-cuda's,
+bit for bit, so a seed draws the same ones on both; with ColabFold's own masks the fold is ColabFold's to 0.015 A.
+
 `--search` sends the protein chains to the ColabFold MMseqs2 server (api.colabfold.com) for their alignments;
 `--msa-server=<url>` names another. No environment variable is read: every setting is a flag.
 

@@ -96,6 +96,27 @@ static bool allOnes(const float* d, size_t n) {
   return true;
 }
 
+// ---------------------------------------------------------------- inference-time dropout
+DropMasks DROP_EXTRA, DROP_MAIN, DROP_TEMPLATE;
+// 1 / keep in the update's own type, as XLA folds JAX's weak scalar (cuda/af2's af2drop::scale)
+template <class T> static float dropScale(DropSite s) {
+  const T keep = (T)(s == DropMsaRow ? .85f : .75f);
+  return (float)(T)(1.f / (float)keep);
+}
+// x [rows][L][C] += the update, where keep (a site's mask) is given only its retained entries, rescaled: the update made
+// into zeros, never recovered by subtracting two rounded residuals (cuda/af2's af2drop::residual)
+template <class T, class F>
+static void dropped(T* x, size_t rows, int L, int C, const unsigned char* keep, DropSite site, F update) {
+  const size_t n = rows * L * C;
+  T* u = scratch<T>("drop.u", n);
+  fill(u, 0, n * sizeof(T));
+  update(u);
+  if constexpr (std::is_same<T, half>::value)
+    run1d("af2_dropout_add_h", n, DropAddHArgs{x, u, keep, (u64)n, (uint)(L * C), (uint)C, site == DropEnding, dropScale<half>(site)});
+  else
+    run1d("af2_dropout_add", n, DropAddArgs{x, u, keep, (u64)n, (uint)(L * C), (uint)C, site == DropEnding, dropScale<float>(site)});
+}
+
 // ---------------------------------------------------------------- the embedder
 // prev: prevMsaRow [L, 256], prevPos [L, 37, 3]; the previous pair is t.pair itself (zero before the first pass)
 void embed(Trunk& t, int pass, const float* prevMsaRow, const float* prevPos) {
@@ -240,14 +261,22 @@ static half* pairBias(const T* pair, int L, int C, const std::string& normW, con
 // ---------------------------------------------------------------- the block's modules
 template <class T>
 static void msaRowAttention(Trunk& t, const std::string& S, int blk, T* msa, const T* pair, int rowsN, int C, const float* msaMask,
-                            bool ones, const std::string& nextNorm = "", const std::string& nextPairNorm = "") {
+                            bool ones, const std::string& nextNorm = "", const std::string& nextPairNorm = "",
+                            const unsigned char* keep = nullptr, T* dst = nullptr) {
   int L = t.L; size_t rows = (size_t)rowsN * L;
+  if (keep) {     // (the mask shared over the rows, the template rows too)
+    dropped(msa, rowsN, L, C, keep, DropMsaRow, [&](T* u) {
+      msaRowAttention(t, S, blk, msa, pair, rowsN, C, msaMask, ones, "", nextPairNorm, nullptr, u);
+    });
+    return;
+  }
+  if (!dst) dst = msa;
   std::string R = S + "msa_row_attention_with_pair_bias";
   int H = (int)dimW(R + "/attention/query_w", 2);
   half* bias = pairBias(pair, L, 128, R + "/feat_2d_norm", R + "/feat_2d_weights", blk, H, t.pairOnes ? nullptr : t.pairMask, false,
                         nullptr, nextPairNorm, "ln.p2");
   half* xn = pairLn(msa, rows, C, R + "/query_norm", blk, "row.xn");
-  attend(xn, rowsN, L, C, R + "/attention", blk, bias, ones ? nullptr : msaMask, L, 1, msa, false, nextNorm, blk);
+  attend(xn, rowsN, L, C, R + "/attention", blk, bias, ones ? nullptr : msaMask, L, 1, dst, false, nextNorm, blk);
 }
 template <class T>
 static void msaColumnAttention(Trunk& t, const std::string& S, int blk, T* msa, int rowsN, int C, const float* msaMask, bool ones,
@@ -515,8 +544,15 @@ static TriW triWeights(const std::string& T, int blk, int C) {
 }
 template <class X>
 static void triangleMultiplicationT(X* pair, const float* pairMask, int L, int C, const std::string& S, int blk, bool outgoing,
-                                    const std::string& nextNorm) {
+                                    const std::string& nextNorm, const unsigned char* keep = nullptr, X* dst = nullptr) {
   size_t pairs = (size_t)L * L;
+  if (keep) {     // (shared over the rows)
+    dropped(pair, L, L, C, keep, outgoing ? DropOutgoing : DropIncoming, [&](X* u) {
+      triangleMultiplicationT(pair, pairMask, L, C, S, blk, outgoing, "", nullptr, u);
+    });
+    return;
+  }
+  if (!dst) dst = pair;
   std::string T = S + (outgoing ? "triangle_multiplication_outgoing" : "triangle_multiplication_incoming");
   half* xn = pairLn(pair, pairs, C, T + "/left_norm_input", blk, "tri.xn");
   int Lp = (L + 7) / 8 * 8; size_t plane = (size_t)Lp * Lp;
@@ -530,30 +566,37 @@ static void triangleMultiplicationT(X* pair, const float* pairMask, int L, int C
                            halfProductScale() ? nullptr : scratch<half>("tri.cn", pairs * C), "triangle contraction");
   half* cn = mid.cn; half* outH = mid.outH;
   half* lnOut = nextNorm.empty() ? nullptr : lnTarget(pairs, C, xn);
-  if (gemmGatedAddDual(xn, PH(T + "/gating_linear/weights", blk), cn, PH(T + "/output_projection/weights", blk), pair, pairs, C, C,
+  if (gemmGatedAddDual(xn, PH(T + "/gating_linear/weights", blk), cn, PH(T + "/output_projection/weights", blk), dst, pairs, C, C,
                        P(T + "/gating_linear/bias", blk), P(T + "/output_projection/bias", blk), outH, "triangle output and gated add",
                        lnOut, lnOut ? P(nextNorm + "/scale", blk) : nullptr, lnOut ? P(nextNorm + "/offset", blk) : nullptr))
-    emitLn(pair, nextNorm, blk, lnOut);
+    emitLn(dst, nextNorm, blk, lnOut);
 }
 void triangleMultiplication(float* pair, const float* pairMask, int L, int C, const std::string& S, int blk, bool outgoing,
-                            const std::string& nextNorm) {
-  triangleMultiplicationT(pair, pairMask, L, C, S, blk, outgoing, nextNorm);
+                            const std::string& nextNorm, const unsigned char* keep) {
+  triangleMultiplicationT(pair, pairMask, L, C, S, blk, outgoing, nextNorm, keep);
 }
 // the triangle attention: the starting node attends along a row, the ending node along a column (across the pair's
 // leading axis: its bias the projection transposed, its key's mask pairMask[k][j])
 template <class X>
 static void triangleAttentionT(X* pair, const float* pairMask, int L, int C, const std::string& S, int blk, bool starting, bool pairOnes,
-                               const std::string& nextNorm) {
+                               const std::string& nextNorm, const unsigned char* keep = nullptr, X* dst = nullptr) {
+  if (keep) {     // (the starting node's shared over the rows, the ending node's over the columns)
+    dropped(pair, L, L, C, keep, starting ? DropStarting : DropEnding, [&](X* u) {
+      triangleAttentionT(pair, pairMask, L, C, S, blk, starting, pairOnes, "", nullptr, u);
+    });
+    return;
+  }
+  if (!dst) dst = pair;
   std::string A = S + (starting ? "triangle_attention_starting_node" : "triangle_attention_ending_node");
   int H = (int)dimW(A + "/attention/query_w", 2);
   half* xn = nullptr;     // (the bias's LN(pair) is the query's: the same norm)
   half* bias = pairBias(pair, L, C, A + "/query_norm", A + "/feat_2d_weights", blk, H, nullptr, !starting, &xn);
-  if (starting) attend(xn, L, L, C, A + "/attention", blk, bias, pairOnes ? nullptr : pairMask, L, 1, pair, false, nextNorm, blk);
-  else attend(xn, L, L, C, A + "/attention", blk, bias, pairOnes ? nullptr : pairMask, 1, L, pair, true, nextNorm, blk);
+  if (starting) attend(xn, L, L, C, A + "/attention", blk, bias, pairOnes ? nullptr : pairMask, L, 1, dst, false, nextNorm, blk);
+  else attend(xn, L, L, C, A + "/attention", blk, bias, pairOnes ? nullptr : pairMask, 1, L, dst, true, nextNorm, blk);
 }
 void triangleAttention(float* pair, const float* pairMask, int L, int C, const std::string& S, int blk, bool starting, bool pairOnes,
-                       const std::string& nextNorm) {
-  triangleAttentionT(pair, pairMask, L, C, S, blk, starting, pairOnes, nextNorm);
+                       const std::string& nextNorm, const unsigned char* keep) {
+  triangleAttentionT(pair, pairMask, L, C, S, blk, starting, pairOnes, nextNorm, keep);
 }
 
 // one Evoformer iteration of a stack: S is "evoformer/evoformer_iteration/" or ".../extra_msa_stack/"; over the half
@@ -566,13 +609,14 @@ static void evoformerBlockT(Trunk& t, bool extraStack, int blk, T* msa, T* pair,
   const float* mask = extraStack ? t.extraMask : t.msaMask;
   bool ones = extraStack ? t.extraOnes : t.msaOnes;
   bool moreMain = !extraStack && nextPairBlk >= 0;
+  const DropMasks& drop = extraStack ? DROP_EXTRA : DROP_MAIN;
   if (t.opmFirst) outerProductMean(t, S, blk, (const T*)msa, pair, rowsN, C, mask, ones,
                                    S + "msa_row_attention_with_pair_bias/feat_2d_norm",
                                    S + "triangle_multiplication_outgoing/left_norm_input",
                                    S + "msa_row_attention_with_pair_bias/query_norm");
   msaRowAttention(t, S, blk, msa, (const T*)pair, rowsN, C, mask, ones,
                   S + (extraStack ? "msa_column_global_attention/query_norm" : "msa_column_attention/query_norm"),
-                  t.opmFirst ? S + "triangle_multiplication_outgoing/left_norm_input" : "");
+                  t.opmFirst ? S + "triangle_multiplication_outgoing/left_norm_input" : "", drop.site(blk, DropMsaRow));
   if (extraStack) msaColumnGlobalAttention(t, S, blk, msa, rowsN, C, mask, S + "msa_transition/input_layer_norm");
   else msaColumnAttention(t, S, blk, msa, rowsN, C, mask, ones, S + "msa_transition/input_layer_norm");
   transitionT(msa, (size_t)rowsN * t.L, C, S + "msa_transition", blk,
@@ -582,10 +626,14 @@ static void evoformerBlockT(Trunk& t, bool extraStack, int blk, T* msa, T* pair,
               t.opmFirst ? "ln.m1" : nullptr);
   if (!t.opmFirst) outerProductMean(t, S, blk, (const T*)msa, pair, rowsN, C, mask, ones, S + "triangle_multiplication_outgoing/left_norm_input");
   // (each update's last GEMM emitting the next one's norm)
-  triangleMultiplicationT(pair, t.pairMask, t.L, 128, S, blk, true, S + "triangle_multiplication_incoming/left_norm_input");
-  triangleMultiplicationT(pair, t.pairMask, t.L, 128, S, blk, false, S + "triangle_attention_starting_node/query_norm");
-  triangleAttentionT(pair, t.pairMask, t.L, 128, S, blk, true, t.pairOnes, S + "triangle_attention_ending_node/query_norm");
-  triangleAttentionT(pair, t.pairMask, t.L, 128, S, blk, false, t.pairOnes, S + "pair_transition/input_layer_norm");
+  triangleMultiplicationT(pair, t.pairMask, t.L, 128, S, blk, true, S + "triangle_multiplication_incoming/left_norm_input",
+                          drop.site(blk, DropOutgoing));
+  triangleMultiplicationT(pair, t.pairMask, t.L, 128, S, blk, false, S + "triangle_attention_starting_node/query_norm",
+                          drop.site(blk, DropIncoming));
+  triangleAttentionT(pair, t.pairMask, t.L, 128, S, blk, true, t.pairOnes, S + "triangle_attention_ending_node/query_norm",
+                     drop.site(blk, DropStarting));
+  triangleAttentionT(pair, t.pairMask, t.L, 128, S, blk, false, t.pairOnes, S + "pair_transition/input_layer_norm",
+                     drop.site(blk, DropEnding));
   transitionT(pair, (size_t)t.L * t.L, 128, S + "pair_transition", blk, nextPairNorm, nextPairBlk);
 }
 void evoformerBlock(Trunk& t, bool extraStack, int blk, const std::string& nextPairNorm, int nextPairBlk) {

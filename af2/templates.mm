@@ -67,10 +67,15 @@ void templateEmbeddingMonomer(float* pair, const float* pairMask, int L, int T) 
         TmplPairMonoArgs{Ii("t/aatype") + (size_t)k * L, In("t/positions") + (size_t)k * L * 37 * 3, In("t/mask") + (size_t)k * L * 37,
                          P(S + "embedding2d/weights"), P(S + "embedding2d/bias"), act, (uint)L, (uint)C});
     for (int b = 0; b < nb; ++b) {        // the MONOMER's order: both attentions, then both multiplications
-      triangleAttention(act, pairMask, L, C, PS, b, true, false, PS + "triangle_attention_ending_node/query_norm");
-      triangleAttention(act, pairMask, L, C, PS, b, false, false, PS + "triangle_multiplication_outgoing/left_norm_input");
-      triangleMultiplication(act, pairMask, L, C, PS, b, true, PS + "triangle_multiplication_incoming/left_norm_input");
-      triangleMultiplication(act, pairMask, L, C, PS, b, false, PS + "pair_transition/input_layer_norm");
+      const int db = k * nb + b;          // (--use-dropout: a template's blocks their own masks)
+      triangleAttention(act, pairMask, L, C, PS, b, true, false, PS + "triangle_attention_ending_node/query_norm",
+                        DROP_TEMPLATE.site(db, DropStarting));
+      triangleAttention(act, pairMask, L, C, PS, b, false, false, PS + "triangle_multiplication_outgoing/left_norm_input",
+                        DROP_TEMPLATE.site(db, DropEnding));
+      triangleMultiplication(act, pairMask, L, C, PS, b, true, PS + "triangle_multiplication_incoming/left_norm_input",
+                             DROP_TEMPLATE.site(db, DropOutgoing));
+      triangleMultiplication(act, pairMask, L, C, PS, b, false, PS + "pair_transition/input_layer_norm",
+                             DROP_TEMPLATE.site(db, DropIncoming));
       transition(act, pairs, C, PS + "pair_transition", b,
                  b + 1 < nb ? PS + "triangle_attention_starting_node/query_norm" : "", b + 1);
     }
