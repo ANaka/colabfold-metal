@@ -12,6 +12,7 @@ version for an agent working here.
 | [`DEEP-MSA.md`](DEEP-MSA.md) | The handoff for the row-blocked MSA path (Protenix-2, Mol-1 and Chai-1 reading past 1,024 rows), the fit check that counts those rows, and `die()` ending a served job: written on the A100 box, then built and checked on an M2 (2026-12-08: its log) - what was compared and measured, with CUDA's numbers |
 | [`OPENDDE-V2.md`](OPENDDE-V2.md) | The handoff for OpenDDE-v2 (cpp/ to 0356327, the move CUDA made with no port-code change) and ESMFold2.1 fetched as int8, on branch `opendde-v2`: unbuilt on the A100 box - what changed, what to run on a Mac, the A100's numbers, and a log for the result |
 | [`EF2-BLOBS.md`](EF2-BLOBS.md) | The handoff for reading biohub's released ESMFold2 and ESMFold2-Fast straight from af3-any-model's blobs (`--model=ef2`, `--model=ef2-fast`): what changed and how to check it on a Mac |
+| [`PARITY.md`](PARITY.md) | The handoff for the fold settings colabfold-cuda has and Metal does not (2026-12-17, unbuilt on the A100 box): ESMFold2's inference options and extra outputs, AF3's motif and two sampler variants, `--save-embeddings`, AF2's relax - where each lives in CUDA, smallest first, and how to check it. Each one ported deletes its name from the Mac list in colabfold-cpp's `notHere` |
 | [`../fixtures/af3-jobs/README.md`](../fixtures/af3-jobs/README.md) | Where AlphaFold 3's own example jobs, which the AF3 gate folds, come from |
 
 ## The layout
