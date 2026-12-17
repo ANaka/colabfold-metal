@@ -1672,6 +1672,24 @@ inline float lf_gaussian(ulong seed, uint step, ulong index) {
   float u1 = ((float)(uint)h + 1.f) * 2.3283064e-10f, u2 = (float)(uint)(h >> 32) * 2.3283064e-10f;
   return sqrt(-2.f * log(u1)) * cospi(2.f * u2);
 }
+// --update=multistep, cuda/af3's multistepK: the previous prediction moved into this step's frame (the rotation and shift
+// af3_augment gave x, about x's centroid), extrapolated with this one, x' = noisy + scale (noisy - D) for
+// D = (1 + w) d - w previous; then this prediction kept as the next step's previous. One thread an atom of a sample
+kernel void af3_multistep(LF_ARGS(MultistepArgs)) {
+  const ulong i = LF_INDEX;
+  if (i >= a.total) return;
+  const ulong k = i / a.atoms;
+  device const float* r = a.rot + k * 12;
+  device const float* ck = a.c + k * 3;
+  const float p[3] = {a.prev[i * 3] - ck[0], a.prev[i * 3 + 1] - ck[1], a.prev[i * 3 + 2] - ck[2]};
+  const bool live = a.mask[i % a.atoms] != 0.f;
+  for (int d = 0; d < 3; ++d) {
+    const float moved = live ? p[0] * r[d] + p[1] * r[3 + d] + p[2] * r[6 + d] + r[9 + d] : 0.f;
+    const float now = a.den[i * 3 + d], blend = (1 + a.w) * now - a.w * moved;
+    a.x[i * 3 + d] = a.noisy[i * 3 + d] + a.scale * (a.noisy[i * 3 + d] - blend);
+    a.prev[i * 3 + d] = now;
+  }
+}
 kernel void af3_initial_noise(LF_ARGS(InitNoiseArgs)) {
   ulong i = LF_INDEX;
   if (i < a.total) a.x[i] = a.scale * lf_gaussian(a.seeds[i / a.n3], 0, i % a.n3);
@@ -1693,6 +1711,7 @@ kernel void af3_augment(constant AugmentArgs& a [[buffer(0)]], uint3 tg [[thread
     float v[4];
     for (int d = 0; d < 4; ++d) v[d] = simd_sum(part[d][lane]);
     if (lane < 3) ck[lane] = v[lane] / (v[3] + 1e-6f);
+    if (a.c && lane < 3) a.c[k * 3 + lane] = v[lane] / (v[3] + 1e-6f);
   }
   threadgroup_barrier(mem_flags::mem_threadgroup);
   const float c0 = ck[0], c1 = ck[1], c2 = ck[2];

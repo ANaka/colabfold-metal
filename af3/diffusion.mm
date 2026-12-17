@@ -585,13 +585,21 @@ bool samplerFlag(const char* f, SamplerOptions& o, bool* bad) {
     else { fprintf(stderr, "%s takes %s or %s, not %s\n", name, a, b, f + n); refuse(); }
     return true;
   };
+  if (!strcmp(f, "--update=multistep")) { o.exponential = o.multistep = true; o.given = true; return true; }
   if (value("--schedule=", "karras", "geometric", o.geometric)) { o.scheduleGiven = o.given = true; return true; }
-  if (value("--update=", "euler", "exponential", o.exponential)) { o.given = true; return true; }
+  if (value("--update=", "euler", "exponential", o.exponential)) { o.multistep = false; o.given = true; return true; }
   if (!strcmp(f, "--no-churn")) { o.churn = false; o.given = true; return true; }
   if (!strncmp(f, "--step-scale=", 13)) {
     o.stepScale = atof(f + 13);
     if (o.stepScale <= 0) { fprintf(stderr, "--step-scale takes a positive number, not %s\n", f + 13); refuse(); }
     o.given = true; return true;
+  }
+  if (!strncmp(f, "--multistep-below=", 18)) { o.multistepBelow = atof(f + 18); o.given = true; return true; }
+  if (!strncmp(f, "--schedule-split=", 17)) {
+    if (sscanf(f + 17, "%lf:%d", &o.splitAt, &o.splitAbove) != 2 || o.splitAt <= 0 || o.splitAbove < 1) {
+      fprintf(stderr, "--schedule-split=<A>:<steps above>, not %s\n", f + 17); refuse();
+    }
+    o.geometric = true; o.given = true; return true;
   }
   return false;
 }
@@ -704,6 +712,8 @@ std::vector<float> sample(int steps, const std::vector<uint64_t>& seeds, const s
   float* dMask = uploadNew(mask.data(), atoms);
   std::vector<double> levels(steps + 1);
   if (flag("trunk.dialect.chaiSampler")) {
+    if (SAMPLER.multistep || SAMPLER.splitAt > 0)
+      die("chai-1's sampler takes --schedule, --update, --no-churn and --step-scale, not --update=multistep or --schedule-split");
     sampleChai(steps, ns, atoms, dX, dSeeds, dMask, seeds, onStep);
   } else {
     if (SAMPLER.sigmaMax > 0) sigmaMax = SAMPLER.sigmaMax;
@@ -711,8 +721,17 @@ std::vector<float> sample(int steps, const std::vector<uint64_t>& seeds, const s
     for (int k = 0; k <= steps; ++k)
       levels[k] = SAMPLER.geometric ? 16 * std::exp(std::log(sigmaMax) + (double)k / steps * (std::log(sigmaMin) - std::log(sigmaMax)))
                                     : noiseSchedule((double)k / steps, 16, sigmaMin, sigmaMax, rho);
+    if (SAMPLER.splitAt > 0) {  // two geometric segments, in A: 16 sigmaMax -> splitAt in splitAbove steps, then -> 16 sigmaMin
+      if (SAMPLER.splitAbove >= steps) die("--schedule-split: %d steps above, of %d", SAMPLER.splitAbove, steps);
+      const double top = std::log(16 * sigmaMax), mid = std::log(SAMPLER.splitAt), bottom = std::log(16 * sigmaMin);
+      for (int k = 0; k <= steps; ++k)
+        levels[k] = std::exp(k <= SAMPLER.splitAbove ? top + (double)k / SAMPLER.splitAbove * (mid - top)
+                                                     : mid + (double)(k - SAMPLER.splitAbove) / (steps - SAMPLER.splitAbove) * (bottom - mid));
+    }
     // how the schedule ends (cuda/af3/src/sampler.cuh): 1 N points then a 0, 2 the last 0, 3 a 0 appended
     const int tail = M.has(S + "scheduleTail") ? (int)M.meta(S + "scheduleTail") : 0;
+    if (tail != 0 && SAMPLER.splitAt > 0)
+      die("this model's schedule ends its own way (scheduleTail %d): --schedule-split counts AlphaFold 3's endpoints", tail);
     if (tail != 0) {
       const int points = tail == 1 ? steps : steps + 1;
       levels.assign(points + (tail == 1 || tail == 3 ? 1 : 0), 0.0);
@@ -733,16 +752,40 @@ std::vector<float> sample(int steps, const std::vector<uint64_t>& seeds, const s
     D.plan.clear(); D.planAt = 0;      // (the levels the denoiser will see, for conditioningAhead)
     for (int step = 1; step <= steps; ++step)
       D.plan.push_back((float)(levels[step - 1] * (1 + (levels[step] > gammaMin ? gamma0 : 0))));
+    // --update=multistep: the previous prediction (zero before the first), and each sample's centroid the augmentation
+    // moved x about, to carry that prediction into this step's frame (cuda/af3's multistepK)
+    float* dPrev = SAMPLER.multistep ? scratch<float>("sample.prev", all3) : nullptr;
+    float* dC = SAMPLER.multistep ? scratch<float>("sample.centroid", (size_t)3 * ns) : nullptr;
+    float* dAligned = SAMPLER.multistep && realign ? scratch<float>("sample.aligned", all3) : nullptr;
+    if (dPrev) fill(dPrev, 0, all3 * 4);
     for (int step = 1; step <= steps; ++step) {
       double previous = levels[step - 1], level = levels[step];
       float tHat = (float)(previous * (1 + (level > gammaMin ? gamma0 : 0)));
       // Zero nominal churn stays zero after tHat is rounded to float32.
       double injected = (level > gammaMin && gamma0 != 0)
           ? noiseScale * std::sqrt(std::max(0.0, (double)tHat * tHat - previous * previous)) : 0.0;
-      run("af3_augment", Grid{(uint32_t)ns, 1, 1}, 1024, AugmentArgs{dX, dNoisy, dMask, nullptr, dRot + (size_t)(step - 1) * ns * 12, dSeeds, atoms, atoms * ns,
+      run("af3_augment", Grid{(uint32_t)ns, 1, 1}, 1024, AugmentArgs{dX, dNoisy, dMask, dC, dRot + (size_t)(step - 1) * ns * 12, dSeeds, atoms, atoms * ns,
                                                                      (uint)step, (float)injected});
       const double coef = SAMPLER.exponential ? std::pow(level / tHat, stepScale) - 1 : stepScale * (level - tHat) / tHat;
-      if (!realign) {
+      if (SAMPLER.multistep) {
+        // the multistep weight w = 1 / (2 rho), rho the previous gap between evaluated levels over this step's, both in
+        // log sigma; the first step, and any whose levels do not fall, is the plain exponential step (w 0) - and so is
+        // any whose w would reach 1 (churn makes it 5 at 200 steps, which diverges; a last step to 0 is infinite)
+        double w = 0;
+        if (step > 1 && tHat < SAMPLER.multistepBelow) {
+          const double h = std::log(tHat / level), hPrev = std::log(D.plan[step - 2] / tHat);
+          if (h > 0 && h < 2 * hPrev) w = h / (2 * hPrev);
+        }
+        const float* d = denoise(dNoisy, tHat);
+        if (onStep) onStep(d, step, steps);
+        const float* from = dNoisy;
+        if (realign) {     // (boltz2: the noisy copy aligned onto the answer first - coefficient 0 writes it aligned)
+          run("af3_rigid_align", Grid{(uint32_t)ns, 1, 1}, 1024, RigidAlignArgs{dNoisy, d, dMask, dAligned, atoms, 0.f, 0});
+          from = dAligned;
+        }
+        run1d("af3_multistep", atoms * ns, MultistepArgs{dX, from, d, dPrev, dMask, dC, dRot + (size_t)(step - 1) * ns * 12,
+                                                         atoms, atoms * ns, (float)coef, (float)w});
+      } else if (!realign) {
         const float* d = denoise(dNoisy, tHat, dX, (float)coef, (bool)onStep);
         if (onStep) onStep(d, step, steps);
       } else {
