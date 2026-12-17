@@ -222,6 +222,13 @@ struct SamplerOptions {
   bool multistep = false; double multistepBelow = 1e30;
   // --schedule-split=<A>:<K>: the geometric schedule in two segments, K steps down to A and the rest below
   double splitAt = 0; int splitAbove = 0;
+  // --motif=<file>: motif inpainting on the answer - each step's denoised estimate has the listed atoms replaced by
+  // their target coordinates, the target rigidly fitted onto the estimate's own atoms first (so the motif keeps its
+  // shape and the fold chooses where it sits); the walk then steps toward that. Lines "<token> <atom name> <x> <y> <z>"
+  // (a negative token: the whole chain asymId -token), resolved to dense slots by resolveMotif. --motif-until=<A>: only
+  // while the step's noise level is above A, so the last steps are the model's own (cuda/af3 sampler.cuh)
+  std::string motifFile; double motifUntil = 0;
+  std::vector<int> motifSlots; std::vector<float> motifXyz;
 };
 // a SamplerOptions flag (--schedule=karras|geometric, --update=euler|exponential|multistep, --no-churn, --step-scale=S,
 // --multistep-below=A, --schedule-split=A:K - cuda/af3's diffusionFlag) read into
@@ -229,6 +236,9 @@ struct SamplerOptions {
 // (bad: where an unknown value is said and recorded rather than ending the process - a resident server's job fails, not
 // the server)
 bool samplerFlag(const char* f, SamplerOptions& o, bool* bad = nullptr);
+// SAMPLER.motifFile's atoms as dense slots of the batch now loaded (SAMPLER.motifSlots/motifXyz; cleared without a
+// file) - dies naming the line's problem, as cuda/af3's fold does
+void resolveMotif(bool structural);
 extern SamplerOptions SAMPLER;
 extern const float* DIFF_EXTRA_BIAS;      // OpenDDE's structural attention bias [n][n], read by every diffusion transformer block
 void prepareDiffusion(const float* trunkSingle, const float* trunkPair, const float* targetFeat, const Masks& masks, int n);

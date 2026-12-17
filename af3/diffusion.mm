@@ -7,6 +7,8 @@
 #include <algorithm>
 #include <map>
 #include <random>
+#include <fstream>
+#include "../cpp/af3/src/rigid.cuh"
 
 static const size_t CHUNK = (size_t)16 << 20;      // elements of a chunked pair-sized working tensor
 static int round8(int n) { return (n + 7) / 8 * 8; }
@@ -594,6 +596,8 @@ bool samplerFlag(const char* f, SamplerOptions& o, bool* bad) {
     if (o.stepScale <= 0) { fprintf(stderr, "--step-scale takes a positive number, not %s\n", f + 13); refuse(); }
     o.given = true; return true;
   }
+  if (!strncmp(f, "--motif=", 8)) { o.motifFile = f + 8; return true; }
+  if (!strncmp(f, "--motif-until=", 14)) { o.motifUntil = atof(f + 14); return true; }
   if (!strncmp(f, "--multistep-below=", 18)) { o.multistepBelow = atof(f + 18); o.given = true; return true; }
   if (!strncmp(f, "--schedule-split=", 17)) {
     if (sscanf(f + 17, "%lf:%d", &o.splitAt, &o.splitAbove) != 2 || o.splitAt <= 0 || o.splitAbove < 1) {
@@ -637,6 +641,57 @@ static std::vector<float> rotations(int steps, const std::vector<uint64_t>& seed
 // --update=euler is the sampler before; --schedule=geometric its endpoints at the same midpoints, even in log sigma;
 // --no-churn, --step-scale=; --chai-second-order on the exponential update is the exponential Heun step
 bool CHAI_SECOND_ORDER = false;
+void resolveMotif(bool structural) {
+  SAMPLER.motifSlots.clear(); SAMPLER.motifXyz.clear();
+  const std::string& file = SAMPLER.motifFile;
+  if (file.empty()) return;
+  if (structural) die("--motif: not on a model with structural tokens");
+  std::ifstream mf(file);
+  if (!mf) die("--motif=%s: cannot read it", file.c_str());
+  const int tokens = (int)M.meta("batch.tokens"), dense = metaI("batch.dense");
+  // (names and chains as they are written: rf3's features name an atom token by its element alone)
+  const int* names = M.hostI(M.has("batch.displayAtomNameChars") ? "batch.displayAtomNameChars" : "batch.refAtomNameChars");
+  const float* live = M.hostF("batch.predDenseAtomMask");
+  const int* asym = M.hostI(M.has("batch.outputAsymId") ? "batch.outputAsymId" : "batch.asymId");
+  int token; std::string atom; float x, y, z;
+  while (mf >> token >> atom >> x >> y >> z) {
+    // (a negative token is a whole chain, asymId -token: a ligand's atoms are a token each, so they are found by name
+    // across the chain - and refused when the name is not exactly one atom of it)
+    if (token >= tokens) die("--motif: token %d of %d", token, tokens);
+    int found = -1, matches = 0;
+    for (int tk = token >= 0 ? token : 0; tk < (token >= 0 ? token + 1 : tokens); ++tk) {
+      if (token < 0 && asym[tk] != -token) continue;
+      for (int a = 0; a < dense; ++a) {
+        const size_t i = (size_t)tk * dense + a;
+        if (!live[i]) continue;
+        std::string name;
+        for (int c = 0; c < 4; ++c) if (names[i * 4 + c] > 0) name += (char)(names[i * 4 + c] + 32);
+        if (name == atom) { found = (int)i; ++matches; }
+      }
+    }
+    if (matches != 1) die("--motif: %s %d has %d atoms named %s", token >= 0 ? "token" : "chain", token >= 0 ? token : -token, matches, atom.c_str());
+    SAMPLER.motifSlots.push_back(found); SAMPLER.motifXyz.insert(SAMPLER.motifXyz.end(), {x, y, z});
+  }
+  if (SAMPLER.motifSlots.size() < 3) die("--motif=%s: %zu atoms, a fit needs 3", file.c_str(), SAMPLER.motifSlots.size());
+}
+// The denoised estimate with the motif's atoms replaced: per sample, the target fitted onto the estimate's own motif
+// atoms (Kabsch, rigid.cuh, float64 on the host as cuda/af3's) and written over them. A copy - `d` is the denoiser's.
+static const float* inpaintMotif(const float* d, int ns, size_t atoms) {
+  const size_t k = SAMPLER.motifSlots.size(), all3 = atoms * 3 * ns;
+  float* g = scratch<float>("sample.inpainted", all3);
+  std::vector<float> host = download(d, all3);
+  std::vector<float> pred(k * 3), fit(k * 3), w(k, 1.f);
+  for (int s = 0; s < ns; ++s) {
+    float* x = host.data() + (size_t)s * atoms * 3;
+    for (size_t a = 0; a < k; ++a) for (int c = 0; c < 3; ++c) pred[a * 3 + c] = x[(size_t)SAMPLER.motifSlots[a] * 3 + c];
+    fit = SAMPLER.motifXyz;
+    rigidAlign(fit.data(), pred.data(), w.data(), (int)k);
+    for (size_t a = 0; a < k; ++a) for (int c = 0; c < 3; ++c) x[(size_t)SAMPLER.motifSlots[a] * 3 + c] = fit[a * 3 + c];
+  }
+  upload(g, host.data(), all3 * 4);
+  return g;
+}
+static bool motifAt(double tHat) { return !SAMPLER.motifSlots.empty() && tHat > SAMPLER.motifUntil; }
 static void sampleChai(int steps, int ns, size_t atoms, float* dX, const uint64_t* dSeeds, const float* dMask,
                        const std::vector<uint64_t>& seeds, const std::function<void(const float*, int, int)>& onStep) {
   int N = steps, T = N - 1;
@@ -666,14 +721,22 @@ static void sampleChai(int steps, int ns, size_t atoms, float* dX, const uint64_
     double injected = 1.003 * std::sqrt(std::max(1e-6, tHat * tHat - prev * prev));
     run("af3_augment", Grid{(uint32_t)ns, 1, 1}, 1024, AugmentArgs{dX, dIn, dMask, nullptr, dRot + (size_t)(s - 1) * ns * 12, dSeeds, atoms, atoms * ns, (uint)s,
                                                                    (float)injected});
+    // (--motif: every answer inpainted at the level it was asked at, as cuda/af3's sampleChai wraps its denoiser)
+    auto den = [&](float* in, double t) { const float* d = denoise(in, (float)t); return motifAt(t) ? inpaintMotif(d, ns, atoms) : d; };
     if (!secondOrder && exponential) {          // one call: the correction's D taken as this step's (see above)
       float coef = (float)(std::pow(level / tHat, S) - 1);
+      if (motifAt(tHat)) {                      // (unfused: the step from the inpainted answer, the fused arithmetic)
+        const float* d1 = den(dIn, tHat);
+        if (onStep) onStep(d1, s, T);
+        run1d("af3_step", all3, StepArgs{dX, dIn, d1, all3, coef});
+        continue;
+      }
       const float* d1 = denoise(dIn, (float)tHat, dX, coef, (bool)onStep);
       if (onStep) onStep(d1, s, T);
       continue;
     }
     copy(dNoisy, dIn, all3 * 4);
-    const float* d1 = denoise(dIn, (float)tHat);
+    const float* d1 = den(dIn, tHat);
     if (onStep) onStep(d1, s, T);
     if (!secondOrder) {
       run1d("af3_chai_euler", all3, ChaiEulerArgs{dX, dG, dNoisy, d1, all3, (float)tHat, (float)(S * dt)});
@@ -682,13 +745,13 @@ static void sampleChai(int steps, int ns, size_t atoms, float* dX, const uint64_
     if (exponential) {                          // the exponential Heun step (dG keeps D1 across the second call)
       run1d("af3_exp_heun1", all3, ExpHeun1Args{dX, dG, dNoisy, d1, all3, (float)(level / tHat - 1), 0});
       copy(dIn, dX, all3 * 4);
-      const float* d2 = denoise(dIn, (float)level);
+      const float* d2 = den(dIn, level);
       run1d("af3_exp_heun2", all3, ExpHeun2Args{dX, dNoisy, dG, d2, all3, (float)(std::pow(level / tHat, S) - 1), 0});
       continue;
     }
     run1d("af3_chai_euler", all3, ChaiEulerArgs{dX, dG, dNoisy, d1, all3, (float)tHat, (float)dt});
     copy(dIn, dX, all3 * 4);
-    const float* d2 = denoise(dIn, (float)level);
+    const float* d2 = den(dIn, level);
     run1d("af3_chai_correct", all3, ChaiCorrectArgs{dX, d2, dG, all3, (float)level, (float)dt});
   }
   release(dRot);
@@ -767,17 +830,23 @@ std::vector<float> sample(int steps, const std::vector<uint64_t>& seeds, const s
       run("af3_augment", Grid{(uint32_t)ns, 1, 1}, 1024, AugmentArgs{dX, dNoisy, dMask, dC, dRot + (size_t)(step - 1) * ns * 12, dSeeds, atoms, atoms * ns,
                                                                      (uint)step, (float)injected});
       const double coef = SAMPLER.exponential ? std::pow(level / tHat, stepScale) - 1 : stepScale * (level - tHat) / tHat;
-      if (SAMPLER.multistep) {
+      if (SAMPLER.multistep || motifAt(tHat)) {     // (the denoiser unfused: its answer kept, inpainted, then stepped)
         // the multistep weight w = 1 / (2 rho), rho the previous gap between evaluated levels over this step's, both in
         // log sigma; the first step, and any whose levels do not fall, is the plain exponential step (w 0) - and so is
         // any whose w would reach 1 (churn makes it 5 at 200 steps, which diverges; a last step to 0 is infinite)
         double w = 0;
-        if (step > 1 && tHat < SAMPLER.multistepBelow) {
+        if (SAMPLER.multistep && step > 1 && tHat < SAMPLER.multistepBelow) {
           const double h = std::log(tHat / level), hPrev = std::log(D.plan[step - 2] / tHat);
           if (h > 0 && h < 2 * hPrev) w = h / (2 * hPrev);
         }
         const float* d = denoise(dNoisy, tHat);
+        if (motifAt(tHat)) d = inpaintMotif(d, ns, atoms);
         if (onStep) onStep(d, step, steps);
+        if (!SAMPLER.multistep) {
+          if (realign) run("af3_rigid_align", Grid{(uint32_t)ns, 1, 1}, 1024, RigidAlignArgs{dNoisy, d, dMask, dX, atoms, (float)coef, 0});
+          else run1d("af3_step", all3, StepArgs{dX, dNoisy, d, all3, (float)coef});
+          continue;
+        }
         const float* from = dNoisy;
         if (realign) {     // (boltz2: the noisy copy aligned onto the answer first - coefficient 0 writes it aligned)
           run("af3_rigid_align", Grid{(uint32_t)ns, 1, 1}, 1024, RigidAlignArgs{dNoisy, d, dMask, dAligned, atoms, 0.f, 0});
