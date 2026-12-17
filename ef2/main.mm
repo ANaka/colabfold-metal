@@ -22,7 +22,7 @@ extern const char* PORT_SOURCE;
 namespace {
 // passes: the trunk's (0: the checkpoint's recycles + 1, else 4)
 struct Opts { std::string dir, out = "fold.pdb", frames; uint64_t seed = 0; SamplerSettings sampler; int passes = 0;
-              bool stepsGiven = false, profile = false, saveDistogram = false; };
+              bool stepsGiven = false, profile = false, saveDistogram = false, seedGiven = false; };
 
 double ms(double since) { return (now() - since) * 1e3; }
 void mem(const char* at) {        // (--mem: core's memoryReport)
@@ -42,7 +42,10 @@ static double ef2Peak(double held, double tower, double pair, bool parcae) {
   return std::max(held + 1.25 * pair + 0.1e9, held - tower + (parcae ? EF2_PAIR_SLOW + 2 : 3.7) * pair);
 }
 bool KEEP_TOWER = false;      // (--serve: the next job reads it again)
-int foldInput(const Opts& o) {
+int foldInput(const Opts& given) {
+  // --seed, else the job's modelSeeds[0] (the featuriser's job.seed, af3's rule), else 0
+  Opts o = given;
+  if (!o.seedGiven && M.has("job.seed")) o.seed = (uint64_t)M.meta("job.seed");
   SamplerSettings sampler = o.sampler;
   // a bundle that states its sampler is sampled with its levels and churn, but not its meta/samplerSteps (the
   // checkpoint's inference_num_steps, model.forward's default): biohub's fold() runs 200, and so does this port
@@ -194,7 +197,7 @@ int foldInput(const Opts& o) {
 
 
 bool DETACH = false;
-// 🔴 ONE PRECISION PATH: the shared front end hands a fold --fast, or --exact where the command names it, and there is
+// 🔴 ONE PRECISION PATH: the shared front end hands a fold --exact where the command names it (and nothing otherwise), and there is
 // no float32 path here to give --exact - refused rather than folded on the half path under its name
 void refuseExact() {
   fprintf(stderr, "Error: --exact: ef2 on Metal has one precision path (half storage, float32 accumulation)\n");
@@ -219,7 +222,7 @@ int foldMain(int argc, char** argv) {
     if (!strncmp(a, "--weights=", 10)) foldBundle = a + 10;              // af3-any-model's esmfold2/<name>
     else if (!strncmp(a, "--esmc-weights=", 15)) esmcBundle = a + 15;    // ...and its ESM-C tower
     else if (!strncmp(a, "--out=", 6)) o.out = a + 6;
-    else if (!strncmp(a, "--seed=", 7)) o.seed = strtoull(a + 7, nullptr, 10);
+    else if (!strncmp(a, "--seed=", 7)) { o.seed = strtoull(a + 7, nullptr, 10); o.seedGiven = true; }
     else if (!strncmp(a, "--steps=", 8)) { o.sampler.steps = atoi(a + 8); o.stepsGiven = true; }
     else if (samplerFlag(a, o.sampler)) {}                       // --schedule=, --update=, --no-churn (diffusion.mm)
     else if (!strncmp(a, "--frames=", 9)) o.frames = a + 9;
@@ -292,7 +295,7 @@ int foldMain(int argc, char** argv) {
       for (auto& f : flags) {
         if (!f.compare(0, 6, "--out=")) j.out = f.substr(6);
         else if (f == "--defaults") jobDefaults = true;
-        else if (!f.compare(0, 7, "--seed=")) j.seed = strtoull(f.c_str() + 7, nullptr, 10);
+        else if (!f.compare(0, 7, "--seed=")) { j.seed = strtoull(f.c_str() + 7, nullptr, 10); j.seedGiven = true; }
         else if (!f.compare(0, 8, "--steps=")) { j.sampler.steps = atoi(f.c_str() + 8); j.stepsGiven = true; }
         else if (!f.compare(0, 9, "--passes=")) { jobPasses = true; if (!passesFlag(f.c_str(), j.passes)) return 1; }
         else if (samplerFlag(f.c_str(), j.sampler, &badFlag)) {}

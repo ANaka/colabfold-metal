@@ -1,7 +1,7 @@
 """The native Metal BioEmu2's regression gate - colabfold-cuda's bioemu2/gate.py without its oracle arm (that arm reads
 dumps made by hand from af3-any-model's port, which no Mac keeps):
 
-  folds    - real targets through ./cf-bioemu2 (--fast, 200 steps, 5 samples, seed 0), held to this chip's baseline:
+  folds    - real targets through ./cf-bioemu2 (the default path, 200 steps, 5 samples, seed 0), held to this chip's baseline:
              6MRR's CA RMSD to its crystal (the first sample's, the mean and the best) in structure and equilibrium
              mode, the bond geometry of a ligand, an atomised phosphoserine and two nucleic chains (af3/bonds.py), and
              a propagation chain from the 6MRR fold's first sample.
@@ -70,8 +70,8 @@ def fold(name, inputs):
     pdb = os.path.join(TMP, name + ".pdb")
     for f in glob.glob(os.path.join(TMP, name + "*.pdb")):
         os.remove(f)
-    p = subprocess.run([os.path.join(REPO, "cf-bioemu2"), f"--out={pdb}", *inputs, "--samples=5", "--steps=200", "--seed=0",
-                        "--fast"], capture_output=True, text=True)
+    p = subprocess.run([os.path.join(REPO, "cf-bioemu2"), f"--out={pdb}", *inputs, "--samples=5", "--steps=200", "--seed=0"],
+                       capture_output=True, text=True)
     text = p.stdout + p.stderr
     if p.returncode or not os.path.exists(pdb):
         return None, text, None
@@ -140,11 +140,11 @@ def report(name, got, base, write):
 
 
 def served_arm():
-    """The fold cases again on one resident server, as python/localfold/worker.py runs it (--fast), each held to its own
+    """The fold cases again on one resident server, as python/localfold/worker.py runs it, each held to its own
     cold fold above - its first sample (served.py; colabfold-cuda bed641ad, the step conditioning recognised by its
     buffer's address, was this class)."""
     from served import served, split, weights
-    server = [os.path.join(REPO, "cf-bioemu2"), "-", f"--weights={weights('bioemu2')[0]}", "--fast"]
+    server = [os.path.join(REPO, "cf-bioemu2"), "-", f"--weights={weights('bioemu2')[0]}"]
     jobs = []
     for name, (inputs, _) in fold_cases().items():
         featurise, fold_flags = split(inputs)

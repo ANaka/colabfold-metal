@@ -709,7 +709,7 @@ int main(int argc, char** argv) {
     fprintf(stderr, "usage: cf-rfd4p --job=<spec.json|.yaml> [--weights=<dir>] [--weights-dir=<dir>] [--out=design.pdb|.cif]\n"
                     "         [--designs=N] [--seed=N] [--metrics=<file.json>]\n"
                     "         [--dump-sample=<dir>] [--refold[=af3|af2]] [--recycles=N] [--repeat=N]\n"
-                    "         [--no-insertion] [--fast|--exact] [--mem] [--profile]\n"
+                    "         [--no-insertion] [--exact] [--mem] [--profile]\n"
                     "       cf-rfd4p <input dir> --weights=<dir> [--oracle=<dir>] "
                     "[--encoder=<dir>] [--gen=<dir>-gen] [--out=design.pdb] [--designs=N] [--exact]\n");
     return 2;
