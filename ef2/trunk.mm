@@ -1,3 +1,4 @@
+#include "shuffle.h"
 #include <functional>
 #include <map>
 // z_init, the recycle and the 24-block pair trunk, and the contact map (cuda/ef2/src/trunk.cuh is the reading):
@@ -134,7 +135,7 @@ void prepareTrunkWeights() {
 bool halfPairBlocks(int C) { return C % 8 == 0; }
 
 std::function<void(float*, int)> EF2_PASS_MSA;
-void foldingTrunk(int T, int C, const float* zi, float*& z, int loops, const float* lmZ, uint64_t seed) {
+void foldingTrunk(int T, int C, const float* zi, float*& z, int loops, const float* lmZ, uint64_t seed, float lmDropout) {
   size_t P = (size_t)T * T;
   float* mask = scratch<float>("trunk.mask", P);
   run1d("ef2_fill", P, FillFArgs{mask, P, 1.f, 0});          // every token is real
@@ -146,7 +147,7 @@ void foldingTrunk(int T, int C, const float* zi, float*& z, int loops, const flo
     // LayerNorm'd and projected, into a per-channel decay of z, and runs the trunk; after the last pass the readout and
     // the coda (biohub's modeling_esmfold2.py _run_one_loop and forward). The float pair throughout.
     if (!lmZ) die("the parcae recycle needs the language model's pair");
-    const float p = EF2_FOLD_LM_DROPOUT;
+    const float p = lmDropout;
     const int blocksN = (int)M.meta("meta/blocks"), lmBlocks = (int)M.meta("meta/lmEncoderBlocks"),
               codaBlocks = (int)M.meta("meta/codaBlocks");
     run1d("ef2_trunc_normal", P * C, TruncNormalArgs{z, P * C, seed ^ 0x5eedull, sqrtf(2.f / (5.f * C)), 0});
@@ -316,16 +317,16 @@ bool msaDrawFlag(const char* f) {
   EF2_MSA_DRAW = v;
   return true;
 }
-void msaEncode(float* zi, const float* sInputs, int T, int C, int Si, uint64_t seed, int pass) {
+void msaEncode(float* zi, const float* sInputs, int T, int C, int Si, uint64_t seed, int pass, int depthLimit, float maskRate) {
   const int depth = (int)M.meta("meta/msa_depth"), Cm = (int)M.meta("meta/msaChannels");
-  const int maxDepth = (int)M.meta("meta/msaMaxDepth");
-  const float rate = (float)M.meta("meta/msaColumnMaskRate");
+  const int maxDepth = depthLimit ? depthLimit : (int)M.meta("meta/msaMaxDepth");
+  const float rate = maskRate >= 0 ? maskRate : (float)M.meta("meta/msaColumnMaskRate");
   std::mt19937_64 rng(msaPassSeed(seed, pass));          // the pass's row draw
   std::mt19937_64 colRng(seed ^ 0x434f4cull);            // the fold's column mask: the same draw every pass
   std::vector<int> keep(depth);
   for (int s = 0; s < depth; ++s) keep[s] = s;
   if (depth > maxDepth) {
-    std::shuffle(keep.begin() + 1, keep.end(), rng);
+    ef2::gnuShuffle(keep.begin() + 1, keep.end(), rng);     // (libstdc++'s, as cuda/ef2 draws: shuffle.h)
     keep.resize(maxDepth);
     std::sort(keep.begin(), keep.end());
   }
@@ -352,7 +353,7 @@ void msaEncode(float* zi, const float* sInputs, int T, int C, int Si, uint64_t s
     for (auto& [chain, cs] : cols) {
       std::vector<int> donors;
       for (int s = 1; s < depth; ++s) if (!drawn[s] && holds(rowsH + (size_t)s * T, cs)) donors.push_back(s);
-      std::shuffle(donors.begin(), donors.end(), slotRng);
+      ef2::gnuShuffle(donors.begin(), donors.end(), slotRng);
       size_t next = 0;
       for (int k = 0; k < S && next < donors.size(); ++k) {
         if (keep[k] == 0 || holds(rows.data() + (size_t)k * T, cs)) continue;
@@ -419,21 +420,26 @@ std::vector<float> contactMap(const float* z, int T, int C) {
   }
   return download(probs, P);
 }
-void saveDistogram(const float* z, int T, int C, const std::string& path) {
+void saveDistogram(const float* z, int T, int C, const std::string& logitsPath, const std::string& probsPath) {
   size_t P = (size_t)T * T;
   int Bn = dimOf("f/distogram/weights", 1);
   // contactMap's blocks of pair positions (z + z^T, the projection and its bias), each block's logits downloaded,
   // turned into probabilities and appended: at most 64 MiB on the device and on the host (cuda/ef2's, streamed)
   size_t per = std::max<size_t>(1, std::min(P, ((size_t)64 << 20) / std::max(C, Bn) / 4));
   float* zs = scratch<float>("dg.sym", per * C); float* dg = scratch<float>("dg.logits", per * Bn);
-  FILE* f = openNpy(path, {(size_t)T, (size_t)T, (size_t)Bn});
+  FILE* lf = logitsPath.empty() ? nullptr : openNpy(logitsPath, {(size_t)T, (size_t)T, (size_t)Bn});
+  FILE* pf = probsPath.empty() ? nullptr : openNpy(probsPath, {(size_t)T, (size_t)T, (size_t)Bn});
   for (size_t p0 = 0; p0 < P; p0 += per) {
     size_t n = std::min(per, P - p0);
     run1d("ef2_sym_rows", (n * C) >> 2, SymRowsArgs{z, zs, p0, n, (uint)T, (uint)C});
     lin(zs, "f/distogram/weights", dg, n, C, Bn, 0.f, distogramBias());
     std::vector<float> block = download(dg, n * Bn);
-    softmaxRows(block.data(), n, Bn);
-    if (fwrite(block.data(), sizeof(float), block.size(), f) != block.size()) die("cannot write %s", path.c_str());
+    if (lf && fwrite(block.data(), sizeof(float), block.size(), lf) != block.size()) die("cannot write %s", logitsPath.c_str());
+    if (pf) {
+      softmaxRows(block.data(), n, Bn);
+      if (fwrite(block.data(), sizeof(float), block.size(), pf) != block.size()) die("cannot write %s", probsPath.c_str());
+    }
   }
-  closeNpy(f, path);
+  if (lf) closeNpy(lf, logitsPath);
+  if (pf) closeNpy(pf, probsPath);
 }

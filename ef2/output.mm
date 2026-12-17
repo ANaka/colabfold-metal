@@ -38,7 +38,7 @@ static void appendMatrix2(std::string& j, const float* m, int L) {
   j += "]";
 }
 void writeConfidences(const std::string& pdb, int T, const Confidence& conf, const std::vector<float>& contacts) {
-  std::string stem = pdb.size() > 4 && pdb.substr(pdb.size() - 4) == ".pdb" ? pdb.substr(0, pdb.size() - 4) : pdb;
+  const std::string stem = outStem(pdb);
   std::vector<int> asym(M.hostI("asym_id"), M.hostI("asym_id") + T), res(M.hostI("residue_index"), M.hostI("residue_index") + T);
   auto chainId = [](int a) {
     std::string id; for (a = a - 1; ; a = a / 26 - 1) { id.insert(id.begin(), (char)('A' + a % 26)); if (a < 26) break; }

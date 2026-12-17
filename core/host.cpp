@@ -2,6 +2,7 @@
 #include "host.h"
 #include <dirent.h>
 #include <fcntl.h>
+#include <sys/stat.h>
 #include <unistd.h>
 #include <algorithm>
 #include <cmath>
@@ -16,6 +17,16 @@ void writeWhole(const std::string& path, const void* data, size_t bytes) {
   fwrite(data, 1, bytes, f); fclose(f);
   rename((path + ".tmp").c_str(), path.c_str());
 }
+bool framesDirReady(const std::string& dir) {
+  for (size_t at = 1; at <= dir.size(); ++at)
+    if (at == dir.size() || dir[at] == '/') mkdir(dir.substr(0, at).c_str(), 0755);
+  struct stat st;
+  if (stat(dir.c_str(), &st) || !S_ISDIR(st.st_mode)) {
+    fprintf(stderr, "--frames=%s: not a directory, and one cannot be made there\n", dir.c_str());
+    return false;
+  }
+  return true;
+}
 FILE* openNpy(const std::string& path, const std::vector<size_t>& shape) {
   std::string dims;
   for (size_t k = 0; k < shape.size(); ++k) dims += std::to_string(shape[k]) + (shape.size() == 1 || k + 1 < shape.size() ? "," : "");
@@ -28,8 +39,8 @@ FILE* openNpy(const std::string& path, const std::vector<size_t>& shape) {
   return f;
 }
 void closeNpy(FILE* f, const std::string& path) {
-  if (fclose(f) != 0) { fprintf(stderr, "cannot write %s\n", path.c_str()); exit(1); }
-  rename((path + ".tmp").c_str(), path.c_str());
+  // (and a rename that fails - the path a directory, say - is one too: it left <path>.tmp and said nothing)
+  if (fclose(f) != 0 || rename((path + ".tmp").c_str(), path.c_str()) != 0) { fprintf(stderr, "cannot write %s\n", path.c_str()); exit(1); }
 }
 void softmaxRows(float* rows, size_t count, int bins) {
   for (size_t q = 0; q < count; ++q) {

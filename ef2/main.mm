@@ -8,7 +8,8 @@
 #include "weights_dir.h"   // --weights=, and its old names rewritten
 #include "standalone_api.h"
 #include "walks.inc"        // (af3-any-model's ESMFold2 blobs, as published: cuda/ef2/make_walk.py's, the same bytes)
-#include "small_walk.h"     // (Synthyra's ESMFold2 on ESM-C 600M/300M: the fast walk with their heads, as cuda/ef2's)
+#include "small_walk.h"
+#include "inference.h"     // (--lm-mask-rate and the other inference options: colabfold-cuda's header, verbatim)     // (Synthyra's ESMFold2 on ESM-C 600M/300M: the fast walk with their heads, as cuda/ef2's)
 #include <dirent.h>
 #include <fcntl.h>
 #include <sys/stat.h>
@@ -21,8 +22,10 @@ extern const char* PORT_SOURCE;
 
 namespace {
 // passes: the trunk's (0: the checkpoint's recycles + 1, else 4)
+// options: --lm-mask-rate, --lm-dropout, --msa-max-depth, --msa-column-mask-rate, --distogram-logits, --save-distogram,
+// --confidence-arrays (inference.h), a served job's from the server's own
 struct Opts { std::string dir, out = "fold.pdb", frames; uint64_t seed = 0; SamplerSettings sampler; int passes = 0;
-              bool stepsGiven = false, profile = false, saveDistogram = false, seedGiven = false; };
+              bool stepsGiven = false, profile = false, seedGiven = false; InferenceOptions options; };
 
 double ms(double since) { return (now() - since) * 1e3; }
 void mem(const char* at) {        // (--mem: core's memoryReport)
@@ -47,6 +50,21 @@ int foldInput(const Opts& given) {
   Opts o = given;
   if (!o.seedGiven && M.has("job.seed")) o.seed = (uint64_t)M.meta("job.seed");
   SamplerSettings sampler = o.sampler;
+  const bool parcae = M.has("f/recycle/decay");      // (the released models: the language model's pair read every pass)
+  const bool msaEncoder = M.meta("meta/msaBlocks", 0) > 0;
+  InferenceOptions opts = o.options;
+  if (opts.overrides()) {     // (cuda/ef2's refusals, the same sentences)
+    if ((opts.msaDepth || opts.msaMask >= 0) && !msaEncoder) {
+      fprintf(stderr, "--msa-max-depth and --msa-column-mask-rate require a model with an MSA encoder\n");
+      return 1;
+    }
+    if (opts.lmDropout >= 0 && !parcae) {
+      fprintf(stderr, "--lm-dropout requires a released model with the language-model recycle\n");
+      return 1;
+    }
+  }
+  if (opts.lmDropout < 0) opts.lmDropout = EF2_FOLD_LM_DROPOUT;
+  if (msaEncoder && !opts.msaDepth) opts.msaDepth = (int)M.meta("meta/msaMaxDepth");
   // a bundle that states its sampler is sampled with its levels and churn, but not its meta/samplerSteps (the
   // checkpoint's inference_num_steps, model.forward's default): biohub's fold() runs 200, and so does this port
   if (M.has("meta/samplerSteps")) {
@@ -55,6 +73,7 @@ int foldInput(const Opts& given) {
     sampler.p = M.meta("meta/samplerRho"); sampler.sMin = M.meta("meta/samplerSigmaMin");
     sampler.sMax = M.meta("meta/samplerSigmaMax"); sampler.maxSigma = M.meta("meta/samplerMaxSigma");
   }
+  if (!o.frames.empty() && !framesDirReady(o.frames)) return 1;
   int T = (int)M.meta("meta/tokens");
   // the residual scale is the architecture's, sqrt(layers / 36) (esm's EsmcTransformerStack; biohub's 300M runs 0.912871)
   // (af3-any-model's ESM-C blob carries no header: its shapes say the tower - 80 blocks of 2560, heads of 64)
@@ -68,7 +87,6 @@ int foldInput(const Opts& given) {
   int C = e.pair;
   // the fit check (core.h foldFits): what is held now - the weights and the input - and the f32 pair times a factor
   // measured at 522 and 1044 residues (metal/README.md)
-  const bool parcae = M.has("f/recycle/decay");      // (the released models: the language model's pair read every pass)
   // (held: the allocations - the tower's int8 matrices are its mapped codes, no allocation - and the tower's own float
   // tensors, which bundleWeightBytes counts, so the trunk's stage subtracts what was counted here)
   if (!foldFits("ef2", ef2Peak((double)allocated(), KEEP_TOWER ? 0. : (double)M.bundleWeightBytes("c"),
@@ -77,7 +95,18 @@ int foldInput(const Opts& given) {
   float* lmZ = allocT<float>((size_t)T * T * C);
   double t0 = now();
   if (o.profile) profileStart();
-  languageModel(e, Ii("lm/ids"), Ii("lm/sequence_id"), Ii("lm/token_to_row"), T, lmZ);
+  const int* ids = Ii("lm/ids");
+  if (opts.lmMask > 0 && !e.rows) {
+    fprintf(stderr, "--lm-mask-rate masks the language model's rows, and this input has none (no protein chain)\n");
+    release(lmZ);
+    return 1;
+  }
+  if (opts.lmMask > 0) {      // (cuda/ef2's maskLmK: the same draw from the seed)
+    int* masked = scratch<int>("shim.masked", e.rows);
+    run1d("ef2_mask_lm", e.rows, MaskLmArgs{ids, masked, o.seed, (uint)e.rows, (float)opts.lmMask});
+    ids = masked;
+  }
+  languageModel(e, ids, Ii("lm/sequence_id"), Ii("lm/token_to_row"), T, lmZ);
   mt::sync();
   if (o.profile) profileReport("language model");
   printf("language model %.1f ms\n", ms(t0));
@@ -94,23 +123,24 @@ int foldInput(const Opts& given) {
   // z_init and the trunk
   float* zi = allocT<float>((size_t)T * T * C);
   zInit(T, C, sInputs, Si, parcae ? nullptr : lmZ, zi);
-  if (M.meta("meta/msaBlocks", 0) > 0) {        // the full ESMFold2: the alignment's encoder over z_init, which it replaces
+  if (msaEncoder) {        // the full ESMFold2: the alignment's encoder over z_init, which it replaces
     double m0 = now();
-    msaEncode(zi, sInputs, T, C, Si, o.seed);
-    if ((int)M.meta("meta/msa_depth") > (int)M.meta("meta/msaMaxDepth"))     // (each pass its own row draw: ef2.h)
+    const int depth = opts.msaDepth; const float maskRate = (float)opts.msaMask;
+    msaEncode(zi, sInputs, T, C, Si, o.seed, 0, depth, maskRate);
+    if ((int)M.meta("meta/msa_depth") > depth)     // (each pass its own row draw: ef2.h)
       EF2_PASS_MSA = [=](float* z0, int pass) {
         zInit(T, C, sInputs, Si, nullptr, z0);
-        msaEncode(z0, sInputs, T, C, Si, o.seed, pass);
+        msaEncode(z0, sInputs, T, C, Si, o.seed, pass, depth, maskRate);
       };
     mt::sync();
-    printf("msa encoder %.1f ms (%d rows)\n", ms(m0), std::min((int)M.meta("meta/msa_depth"), (int)M.meta("meta/msaMaxDepth")));
+    printf("msa encoder %.1f ms (%d rows)\n", ms(m0), std::min((int)M.meta("meta/msa_depth"), depth));
   }
   if (!parcae) { release(lmZ); lmZ = nullptr; }
   float* z = allocT<float>((size_t)T * T * C);
   t0 = now();
   if (o.profile) profileStart();
   int loops = o.passes > 0 ? o.passes : M.has("meta/loops") ? (int)M.meta("meta/loops") + 1 : 4;
-  foldingTrunk(T, C, zi, z, loops, lmZ, o.seed);
+  foldingTrunk(T, C, zi, z, loops, lmZ, o.seed, (float)opts.lmDropout);
   EF2_PASS_MSA = nullptr;
   if (lmZ) { release(lmZ); lmZ = nullptr; }
   mt::sync();
@@ -121,11 +151,11 @@ int foldInput(const Opts& given) {
   releaseScratch({"ftri.", "ftr.", "frec.", "eln.", "trunk.", "zi."});     // (eln.: the emitted norm, held through the sampler before)
   // the contact map, then the sampler
   std::vector<float> contacts = contactMap(z, T, C);
-  // --save-distogram: <stem>_distogram.npy, the head's probabilities - the file cf-af3 and cf-af2 write
-  if (o.saveDistogram && o.out != "/dev/null") {
-    std::string stem = o.out.size() > 4 && o.out.substr(o.out.size() - 4) == ".pdb" ? o.out.substr(0, o.out.size() - 4) : o.out;
-    saveDistogram(z, T, C, stem + "_distogram.npy");
-  }
+  // --save-distogram: <stem>_distogram.npy, the head's probabilities - the file cf-af3 and cf-af2 write; --distogram-logits:
+  // <stem>_distogram_logits.npy, the logits (cuda/ef2's)
+  const std::string stem = outStem(o.out);
+  if ((opts.distogramProbs || opts.distogram) && o.out != "/dev/null")
+    saveDistogram(z, T, C, opts.distogram ? stem + "_distogram_logits.npy" : "", opts.distogramProbs ? stem + "_distogram.npy" : "");
   releaseScratch({"dg."});
   if (!o.frames.empty() && !contacts.empty()) {
     std::vector<unsigned char> bytes(contacts.size());
@@ -176,7 +206,7 @@ int foldInput(const Opts& given) {
   t0 = now();
   float* xd = uploadNew(coords.data(), (size_t)A * 3);
   if (o.profile) profileStart();
-  Confidence conf = confidenceHead(T, A, z, sInputs, Si, xd);
+  Confidence conf = confidenceHead(T, A, z, sInputs, Si, xd, opts.scores && o.out != "/dev/null");
   if (o.profile) profileReport("confidence", 25);
   mem("confidence");
   printf("confidence %.1f ms\n", ms(t0));
@@ -188,6 +218,19 @@ int foldInput(const Opts& given) {
   printf("\n");
   writePdb(o.dir + "/pdb.template", o.out, coords, &bf);
   if (o.out != "/dev/null") writeConfidences(o.out, T, conf, contacts);   // (as af3's: no <stem>_*.json beside /dev/null)
+  if (!conf.pairChainsIptm.empty()) {      // --confidence-arrays: cuda/ef2's five .npy beside the fold
+    const size_t nc = (size_t)std::lround(std::sqrt((double)conf.pairChainsIptm.size()));
+    auto npy = [&](const std::string& name, const std::vector<float>& v, const std::vector<size_t>& shape) {
+      FILE* f = openNpy(stem + name, shape);
+      if (fwrite(v.data(), sizeof(float), v.size(), f) != v.size()) die("cannot write %s", (stem + name).c_str());
+      closeNpy(f, stem + name);
+    };
+    npy("_plddt.npy", conf.plddtToken, {(size_t)T});
+    npy("_pae.npy", conf.pae, {(size_t)T, (size_t)T});
+    npy("_ptm.npy", {(float)conf.ptm}, {});
+    npy("_iptm.npy", {(float)conf.iptm}, {});
+    npy("_pair_chains_iptm.npy", conf.pairChainsIptm, {nc, nc});
+  }
   printf("-> %s\n", o.out.c_str());
   mt::sync();
   for (const void* p : {(const void*)z, (const void*)sInputs, (const void*)xd}) release(p);
@@ -232,7 +275,7 @@ int foldMain(int argc, char** argv) {
     else if (!strcmp(a, "--defaults")) defaults = true;
     else if (msaDrawFlag(a)) {}                                  // --msa-draw=slot|native (trunk.mm)
     else if (!strcmp(a, "--profile")) o.profile = true;
-    else if (!strcmp(a, "--save-distogram")) o.saveDistogram = true;
+    else if (int r = o.options.flag(a)) { if (r < 0) return 1; }   // (inference.h: --save-distogram among them)
     else if (!strcmp(a, "--mem")) setMemoryReport(true);
     else if (!strcmp(a, "--detach-output")) DETACH = true;
     else if (!strncmp(a, "--inputs-window=", 16)) { int w = atoi(a + 16); INPUTS_HALF_WINDOW = w > 0 ? w / 2 : 1 << 30; }
@@ -300,13 +343,15 @@ int foldMain(int argc, char** argv) {
         else if (!f.compare(0, 9, "--passes=")) { jobPasses = true; if (!passesFlag(f.c_str(), j.passes)) return 1; }
         else if (samplerFlag(f.c_str(), j.sampler, &badFlag)) {}
         else if (!f.compare(0, 9, "--frames=")) j.frames = f.substr(9);
-        else if (f == "--save-distogram") j.saveDistogram = true;
+        else if (int r = j.options.flag(f)) { if (r < 0) return 1; }     // (inference.h, --save-distogram among them)
         else if (msaDrawFlag(f.c_str())) {}
         else if (!f.compare(0, 16, "--inputs-window=")) { int w = atoi(f.c_str() + 16); INPUTS_HALF_WINDOW = w > 0 ? w / 2 : 1 << 30; }
         else if (f == "--fast") {}         // (the only path this port has)
         else {     // 🔴 refused by name: a flag this loop did not know folded as though it were not there
           fprintf(stderr, "%s: not a flag a served fold takes - a job sets the fold's own settings (--out, --seed, "
-                          "--steps, --passes, --defaults, the sampler's, --frames, --save-distogram, --msa-draw, --inputs-window); the rest "
+                          "--steps, --passes, --defaults, the sampler's, --frames, --msa-draw, --inputs-window, the inference options: "
+                          "--save-distogram, --distogram-logits, --confidence-arrays, --lm-mask-rate, --lm-dropout, --msa-max-depth, "
+                          "--msa-column-mask-rate); the rest "
                           "are the server's, given when it starts\n", f.c_str());
           return 1;
         }
@@ -341,6 +386,11 @@ int main(int argc, char** argv) {
   lf::canonicalWeightsArgs(argc, argv);   // (--bundle=, --int8=, --fold-bundle=, ...: the old names, cpp/featurise/weights_dir.h)
   if (argc == 2 && !strcmp(argv[1], "--specs-name")) { printf("%s\n", specsName("ef2").c_str()); return 0; }
   for (int i = 1; i < argc; ++i) if (!strcmp(argv[i], "--exact")) { refuseExact(); return 1; }   // (before a fetch or featurisation)
-  if (argc < 2 || !strncmp(argv[1], "--", 2) || !strcmp(argv[1], "-h")) return lf::standalone::main("ef2", argc, argv, foldMain);
+  if (argc < 2 || !strncmp(argv[1], "--", 2) || !strcmp(argv[1], "-h")) {
+    int rc = lf::standalone::main("ef2", argc, argv, foldMain);
+    for (int i = 1; i < argc; ++i)      // (cuda/ef2's: the inference options after the front end's help)
+      if (!strcmp(argv[i], "--help") || !strcmp(argv[i], "-h")) { inferenceHelp(); break; }
+    return rc;
+  }
   return foldMain(argc, argv);
 }
