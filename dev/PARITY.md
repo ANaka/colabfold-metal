@@ -168,3 +168,37 @@ f6a40e37). The front end already made `--motif`'s path absolute; out of `notHere
 - **The gate**: 42 of 42 at this Mac's baselines, 20 of 20 batched (a motif runs only when a file is given).
 - **Against CUDA: not yet.** `dev/parity.py af3` has `6mrr-motif` and `chai1-6mrr-motif`, with the same motif
   file (`fixtures/6mrr-motif-20-34.txt`, the lines `af3/check_motif.py` writes).
+
+### 5. --save-embeddings and --embeddings-only, AF3, AF2, ESMFold2 (M2, 2026-12-17)
+
+Ported from colabfold-cuda's af3.cu, af2.cu and ef2.cu, with their files and refusals:
+
+| port | files (float32 .npy) | where |
+|---|---|---|
+| AF3 | `_single_embeddings` (tokens x 384), `_pair_embeddings` (tokens x tokens x 128) | the trunk's final, before OpenDDE's expansion |
+| AF2 | `_single_embeddings` (L x 384), `_pair_embeddings` (L x L x 128) | the last pass's, as the structure module reads them |
+| ESMFold2 | `_single_inputs` (T x 451), `_pair_embeddings` (T x T x 256 on the 600M) | s_inputs and the trunk's z (it updates only z) |
+
+`--embeddings-only` writes the same and stops after the trunk. Refusals, in CUDA's words: AF3's `--embeddings-only`
+with frames, a server or a distogram, more than one sample or seed, or `/dev/null`; AF2's and ESMFold2's export with a
+server, frames, `/dev/null` (AF2's with `--tolerance` too), ESMFold2's `--embeddings-only` with the distogram or the
+confidence arrays. AF3 takes `--save-embeddings` per job (its server and `--batch` lines; out of `notHere`,
+colabfold-cpp `metal-save-embeddings`); AF2 and ESMFold2 refuse it on a server, as CUDA's do.
+
+🔴 **AF3 with several seeds whose trunks differ now keeps the best seed's arrays**, CUDA's rule (`npyPath`: a later
+seed group's files go to `<name>.part` and replace the first's only if that seed ranks best). `--save-distogram`
+follows it too; on Metal a later seed group's distogram used to overwrite the first's whatever the ranking - the
+comment there said that was cuda/af3's, which it no longer is.
+
+- **`dev/check_embeddings.py`** passes on all three: the shapes; the fold byte-identical with and without
+  `--save-embeddings`; `--embeddings-only` the same bytes and no structure; AF3 `--seeds=1,2` on 5CAJ with its
+  alignment drawn each pass (a trunk a seed) keeps seed 2's arrays and distogram - the best - byte-identical to
+  `--seeds=2` alone, and `--seeds=2,1` keeps them and deletes seed 1's `.part`; an AF3 `--batch` line's arrays are its
+  cold fold's; `--embeddings-only` on a line is refused; every refusal above.
+- 🔴 **`--seed=N` and `--seeds=N` are different AF3 inputs** (found writing the check, and not this work's): the
+  exporter takes `--seed` as its conformer seed too (`af3_export.h`: `conformerSeed`, default 20260831), so 5CAJ folds
+  pLDDT 95.29 with `--seed=2` and 95.26 with `--seeds=2` - and `--seeds=2,1` is `--seeds=2`'s trunk exactly. The
+  page's rule and CUDA's alike; a comparison of seeds has to hold that flag fixed.
+- **The gates**: af2 45/45, ef2 27/27, af3 42/42 at this Mac's baselines, every served and batched arm ok.
+- **Against CUDA: not yet.** `dev/parity.py` has `6mrr-embeddings` for af3 and ef2 and an `af2` list (`6mrr-embeddings`,
+  `5caj-msa-embeddings`), compared array by array.

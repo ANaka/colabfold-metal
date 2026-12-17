@@ -16,6 +16,7 @@
 #include <cmath>
 #include <cstring>
 #include <fstream>
+#include <tuple>
 
 // a chain's PDB letter, the page's (shared/af3/structure/pdb.js): upper case, lower case, then digits - 'A' + at most 25
 // wrote a 27th chain on as Z beside the 26th, and every reader merged them (as cuda/af2's pdbChain, 042f1442)
@@ -38,6 +39,9 @@ double TOLERANCE = 0;
 // `--raw-confidences`: the PAE head's logits and the unrounded pLDDT/PAE/pTM beside the PDB, for a refolding
 // oracle to reduce (cuda/rfd4p/src/oracle.h). Off by default: it is L x L x 64 floats on disk.
 bool RAW_CONF = false;
+// --save-embeddings: <stem>_single_embeddings.npy (L x 384) and _pair_embeddings.npy (L x L x 128), the last pass's
+// single and pair as the structure module reads them (cuda/af2's); --embeddings-only: those and no structure
+bool SAVE_EMBEDDINGS = false, EMBEDDINGS_ONLY = false;
 bool SAVE_DISTOGRAM = false;   // --save-distogram: <stem>_distogram.npy, the head's probabilities, as cf-af3's
 
 void appendMatrix2(std::string& j, const float* m, int L) {
@@ -266,6 +270,22 @@ int foldInput(const std::string& dir, const std::string& out, int recycles, Drop
     linearB(t.h.msa, "evoformer/single_activations", -1, single, L, 256, 384);
     t.h = {};
     if (reclaim) releaseScratch({"evo."});
+    if (SAVE_EMBEDDINGS && pass + 1 == passes) {
+      const std::string stem = out.size() > 4 && (out.substr(out.size() - 4) == ".pdb" || out.substr(out.size() - 4) == ".cif")
+        ? out.substr(0, out.size() - 4) : out;
+      for (auto [name, p, shape] : {std::tuple{stem + "_single_embeddings.npy", (const float*)single, std::vector<size_t>{(size_t)L, 384}},
+                                    std::tuple{stem + "_pair_embeddings.npy", (const float*)t.pair, std::vector<size_t>{(size_t)L, (size_t)L, 128}}}) {
+        size_t count = 1; for (size_t d : shape) count *= d;
+        std::vector<float> v = download(p, count);
+        FILE* f = openNpy(name, shape);
+        if (fwrite(v.data(), sizeof(float), v.size(), f) != v.size()) die("cannot write %s", name.c_str());
+        closeNpy(f, name);
+      }
+      if (EMBEDDINGS_ONLY) {
+        printf("embeddings: %s_single_embeddings.npy, %s_pair_embeddings.npy (%.1f ms)\n", stem.c_str(), stem.c_str(), ms(passStart));
+        return 0;
+      }
+    }
     so = structureModule(single, t.pair, L, positionScale);
     // the recycled state: the evoformer's first MSA row and pair, the final atom37 positions
     copy(prevRow, t.msa, (size_t)L * 256 * 4);
@@ -505,6 +525,8 @@ int foldMain(int argc, char** argv) {
     else if (!strcmp(a, "--detach-output")) DETACH = true;
     else if (!strcmp(a, "--raw-confidences")) RAW_CONF = true;
     else if (!strcmp(a, "--save-distogram")) SAVE_DISTOGRAM = true;
+    else if (!strcmp(a, "--save-embeddings")) SAVE_EMBEDDINGS = true;
+    else if (!strcmp(a, "--embeddings-only")) SAVE_EMBEDDINGS = EMBEDDINGS_ONLY = true;
     else if (!strcmp(a, "--use-dropout")) dropout.enabled = true;
     else if (!strncmp(a, "--seed=", 7)) { if (!dropout.setSeed(a + 7)) return 1; }
     else if (!strcmp(a, "--profile")) profile = true;
@@ -517,6 +539,10 @@ int foldMain(int argc, char** argv) {
     else if (!strcmp(a, "--mem")) setMemoryReport(true);
     else if (!strcmp(a, "--stages")) { fprintf(stderr, "Error: --stages: af2 on Metal has no stage timer (--profile times each kernel)\n"); return 1; }
     else { fprintf(stderr, "unknown flag %s\n", a); return 1; }
+  }
+  if (SAVE_EMBEDDINGS && (TOLERANCE > 0 || !serveDir.empty() || !FRAMES_DIR.empty() || out == "/dev/null")) {
+    fprintf(stderr, "embedding export requires one local job with fixed passes and an output prefix\n");    // (cuda/af2's)
+    return 1;
   }
   if (bundleDir.empty()) { fprintf(stderr, "--weights=<dir>: a directory holding af3-any-model's alphafold2/<model>*.bin.zst\n"); return 1; }
   if (lf::isFloat32ExportOrExit(bundleDir)) { fprintf(stderr, "%s is a float32 export: Metal reads af3-any-model's checkpoint\n", bundleDir.c_str()); return 1; }

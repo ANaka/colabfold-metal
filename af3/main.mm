@@ -18,6 +18,7 @@
 #include <cstring>
 #include <fstream>
 #include <sstream>
+#include <tuple>
 
 extern const char* PORT_SOURCE;
 
@@ -84,6 +85,9 @@ struct Options {
   int steps = 200, recycles = 3, samples = 1, msaCap = 1024;
   uint64_t seed = 42; bool seedGiven = false, msaGiven = false;
   bool saveDistogram = false;   // --save-distogram: <stem>_distogram.npy, as AlphaFold 3's --save_distogram writes it
+  // --save-embeddings: <stem>_single_embeddings.npy and _pair_embeddings.npy, the trunk's final single (tokens x Cs) and
+  // pair (tokens x tokens x C), as AlphaFold 3's --save_embeddings writes them; --embeddings-only: those and no fold
+  bool saveEmbeddings = false, embeddingsOnly = false;
 };
 
 // OpenDDE's head on the RESIDUES, as native OpenDDE v1 runs it (pair_output_space "residue": select_pair_output_branch
@@ -201,6 +205,7 @@ int foldInput(const std::string& dir, Options o) {
   } else if (!o.seedGiven && M.has("job.seeds.count")) {
     for (int k = 0; k < metaI("job.seeds.count"); ++k) seeds.push_back((uint64_t)M.meta("job.seeds." + num(k)));
   } else seeds.push_back(seed);
+  if (o.embeddingsOnly && seeds.size() != 1) { fprintf(stderr, "--embeddings-only requires exactly one seed (no confidence ranking)\n"); return 1; }
   printf("input: %d tokens\n", n);
   // target_feat, then the trunk's passes
   double f0 = now();
@@ -279,10 +284,30 @@ int foldInput(const std::string& dir, Options o) {
     for (size_t k = 0; k < v.size() && k < 12; ++k) printf(" %s %.0f", v[k].first.c_str(), v[k].second / 1e6);
     printf("\n");
   }
-  std::vector<float> contact = contactProbabilities(t);
+  std::vector<float> contact = o.embeddingsOnly ? std::vector<float>() : contactProbabilities(t);
   // --save-distogram: the head's probabilities beside the structure, off this seed group's trunk - the residue tokens,
-  // before OpenDDE's expansion (cuda/af3's: a later seed group's trunk overwrites an earlier one's)
-  if (o.saveDistogram && o.out != "/dev/null") saveDistogram(t, stem + "_distogram.npy");
+  // before OpenDDE's expansion
+  // --save-embeddings beside it. A later seed group's files go to <name>.part and replace the first's only if that seed
+  // ranks best (cuda/af3's npyPath), so the arrays are the written structure's trunk's
+  std::vector<std::string> pending;
+  auto npyPath = [&](const std::string& name) { if (gi == 0) return name; pending.push_back(name); return name + ".part"; };
+  if (o.saveDistogram && o.out != "/dev/null") saveDistogram(t, npyPath(stem + "_distogram.npy"));
+  if (o.saveEmbeddings && o.out != "/dev/null") {
+    const size_t nt = t.n;
+    std::vector<float> single = download(t.single, nt * t.Cs), pair = download(t.pair, nt * nt * t.C);
+    for (auto [name, data, shape] : {std::tuple{npyPath(stem + "_single_embeddings.npy"), &single, std::vector<size_t>{nt, (size_t)t.Cs}},
+                                     std::tuple{npyPath(stem + "_pair_embeddings.npy"), &pair, std::vector<size_t>{nt, nt, (size_t)t.C}}}) {
+      FILE* f = openNpy(name, shape);
+      if (fwrite(data->data(), sizeof(float), data->size(), f) != data->size()) die("cannot write %s", name.c_str());
+      closeNpy(f, name);
+    }
+  }
+  if (o.embeddingsOnly) {                     // (the trunk's arrays and nothing after it: one seed, one sample)
+    freeTrunk(t);
+    printf("embeddings: %s_single_embeddings.npy, %s_pair_embeddings.npy\n", stem.c_str(), stem.c_str());
+    printf("fold: trunk %.1f ms (%d passes), embeddings only, total %.1f ms\n", ms(g0), passesRun, ms(t0));
+    return 0;
+  }
   for (float** p : {&t.msa, &t.prevSingle, &t.msaMask, &t.deletion}) if (*p) { release(*p); *p = nullptr; }
   if (t.msaRows) { release(t.msaRows); t.msaRows = nullptr; }
   if (t.msaPairedRows) { release(t.msaPairedRows); t.msaPairedRows = nullptr; }
@@ -362,6 +387,10 @@ int foldInput(const std::string& dir, Options o) {
     }
   }
   (void)d0;
+  for (auto& name : pending) {
+    if (bestSeed == seedGroups[gi][0]) rename((name + ".part").c_str(), name.c_str());
+    else unlink((name + ".part").c_str());
+  }
   freeDiffusion();
   if (structural) freeStructural(st);
   freeTrunk(t);
@@ -466,14 +495,23 @@ int foldMain(int argc, char** argv) {
     else if (!strcmp(a, "--stages")) timeStages(true);     // the denoiser's stages timed, a sync between them
     else if (!strcmp(a, "--chai-second-order")) CHAI_SECOND_ORDER = true;     // chai-lab's two calls a step
     else if (!strcmp(a, "--save-distogram")) o.saveDistogram = true;
+    else if (!strcmp(a, "--save-embeddings")) o.saveEmbeddings = true;
+    else if (!strcmp(a, "--embeddings-only")) o.saveEmbeddings = o.embeddingsOnly = true;
     else { fprintf(stderr, "unknown flag %s\n", a); return 1; }
   }
   if (bundleDir.empty() || family.empty()) { fprintf(stderr, "--weights=<dir> --family=<model>\n"); return 1; }
   if (lf::isFloat32ExportOrExit(bundleDir)) { fprintf(stderr, "%s is a float32 export: Metal reads af3-any-model's checkpoint\n", bundleDir.c_str()); return 1; }
   if (helicoRefused(family)) return 1;
   if (af3Defaults && modelDefaults) { fprintf(stderr, "--af3-defaults and --defaults are two settings: give one\n"); return 1; }
+  if (o.embeddingsOnly && (!o.frames.empty() || !serveDir.empty() || o.saveDistogram)) {
+    fprintf(stderr, "--embeddings-only requires no frames, no server and no distogram\n"); return 1;
+  }
+  if (o.embeddingsOnly && o.out == "/dev/null") { fprintf(stderr, "--embeddings-only needs unique output paths on disk\n"); return 1; }
   if (af3Defaults) { if (!setR) o.recycles = 10; if (!setS) o.samples = 5; }
   if (modelDefaults && !applyRunDefaults(family, setR, setS, setSteps, o)) return 1;
+  if (o.embeddingsOnly && o.samples != 1) {
+    fprintf(stderr, "--embeddings-only requires one sample (use --samples=1 with multi-sample defaults)\n"); return 1;
+  }
   double t0 = now();
   setSource("af3", PORT_SOURCE);
   {   // the bundle read as published, through the family's weight walk
@@ -502,7 +540,7 @@ int foldMain(int argc, char** argv) {
   }
   if (!serveDir.empty()) {
     // the job's flags: --out, --samples, --steps, --update, --schedule, --no-churn, --sigma-max, --frames, --recycles, --seed,
-    // --seeds, --chai-second-order, --save-distogram
+    // --seeds, --chai-second-order, --save-distogram, --save-embeddings, --motif
     const Options o0 = o; const SamplerOptions s0 = SAMPLER; const bool secondOrder0 = CHAI_SECOND_ORDER; const std::string draw0 = MSA_DRAW;
     serveJobs("af3", serveDir, [&](const std::string& input, const std::vector<std::string>& flags) {
       Options j = o0; SAMPLER = s0; CHAI_SECOND_ORDER = secondOrder0; MSA_DRAW = draw0; bool badFlag = false; j.out = "fold.pdb"; j.frames.clear();
@@ -524,6 +562,7 @@ int foldMain(int argc, char** argv) {
         else if (!strncmp(a, "--seeds=", 8)) j.seedsArg = a + 8;
         else if (!strcmp(a, "--chai-second-order")) CHAI_SECOND_ORDER = true;
         else if (!strcmp(a, "--save-distogram")) j.saveDistogram = true;
+        else if (!strcmp(a, "--save-embeddings")) j.saveEmbeddings = true;
         else if (!strncmp(a, "--msa-draw=", 11)) {     // (as the command's, but a bad one fails the job, not the server)
           MSA_DRAW = a + 11;
           if (MSA_DRAW != "slot" && MSA_DRAW != "pass" && MSA_DRAW != "once" && MSA_DRAW != "prefix") {
@@ -535,7 +574,7 @@ int foldMain(int argc, char** argv) {
         else {     // 🔴 refused by name: a flag this loop did not know folded as though it were not there
           fprintf(stderr, "%s: not a flag a served fold takes - a job sets the fold's own settings (--out, --samples, "
                           "--steps, --af3-defaults, --defaults, the sampler's, --sigma-max, --frames, --recycles, "
-                          "--recycle-tolerance, --seed, --seeds, --chai-second-order, --save-distogram, --msa-draw); the rest are the "
+                          "--recycle-tolerance, --seed, --seeds, --chai-second-order, --save-distogram, --save-embeddings, --msa-draw); the rest are the "
                           "server's, given when it starts\n", a);
           return 1;
         }

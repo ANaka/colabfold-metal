@@ -17,6 +17,7 @@
 #include <cmath>
 #include <cstring>
 #include <fstream>
+#include <tuple>
 
 extern const char* PORT_SOURCE;
 
@@ -25,7 +26,10 @@ namespace {
 // options: --lm-mask-rate, --lm-dropout, --msa-max-depth, --msa-column-mask-rate, --distogram-logits, --save-distogram,
 // --confidence-arrays (inference.h), a served job's from the server's own
 struct Opts { std::string dir, out = "fold.pdb", frames; uint64_t seed = 0; SamplerSettings sampler; int passes = 0;
-              bool stepsGiven = false, profile = false, seedGiven = false; InferenceOptions options; };
+              bool stepsGiven = false, profile = false, seedGiven = false; InferenceOptions options;
+              // --save-embeddings: <stem>_single_inputs.npy (T x Si, the trunk reads s_inputs and updates only z) and
+              // _pair_embeddings.npy (T x T x C, the trunk's z), as cuda/ef2 writes them; --embeddings-only: those alone
+              bool saveEmbeddings = false, embeddingsOnly = false; };
 
 double ms(double since) { return (now() - since) * 1e3; }
 void mem(const char* at) {        // (--mem: core's memoryReport)
@@ -149,6 +153,22 @@ int foldInput(const Opts& given) {
   mem("trunk");
   release(zi);
   releaseScratch({"ftri.", "ftr.", "frec.", "eln.", "trunk.", "zi."});     // (eln.: the emitted norm, held through the sampler before)
+  if (o.saveEmbeddings) {
+    const std::string stem = outStem(o.out);
+    for (auto [name, p, shape] : {std::tuple{stem + "_single_inputs.npy", (const float*)sInputs, std::vector<size_t>{(size_t)T, (size_t)Si}},
+                                  std::tuple{stem + "_pair_embeddings.npy", (const float*)z, std::vector<size_t>{(size_t)T, (size_t)T, (size_t)C}}}) {
+      size_t count = 1; for (size_t d : shape) count *= d;
+      std::vector<float> v = download(p, count);
+      FILE* f = openNpy(name, shape);
+      if (fwrite(v.data(), sizeof(float), v.size(), f) != v.size()) die("cannot write %s", name.c_str());
+      closeNpy(f, name);
+    }
+    if (o.embeddingsOnly) {
+      release(z); release(sInputs);
+      printf("embeddings: %s_single_inputs.npy, %s_pair_embeddings.npy\n", stem.c_str(), stem.c_str());
+      return 0;
+    }
+  }
   // the contact map, then the sampler
   std::vector<float> contacts = contactMap(z, T, C);
   // --save-distogram: <stem>_distogram.npy, the head's probabilities - the file cf-af3 and cf-af2 write; --distogram-logits:
@@ -276,6 +296,8 @@ int foldMain(int argc, char** argv) {
     else if (msaDrawFlag(a)) {}                                  // --msa-draw=slot|native (trunk.mm)
     else if (!strcmp(a, "--profile")) o.profile = true;
     else if (int r = o.options.flag(a)) { if (r < 0) return 1; }   // (inference.h: --save-distogram among them)
+    else if (!strcmp(a, "--save-embeddings")) o.saveEmbeddings = true;
+    else if (!strcmp(a, "--embeddings-only")) o.saveEmbeddings = o.embeddingsOnly = true;
     else if (!strcmp(a, "--mem")) setMemoryReport(true);
     else if (!strcmp(a, "--detach-output")) DETACH = true;
     else if (!strncmp(a, "--inputs-window=", 16)) { int w = atoi(a + 16); INPUTS_HALF_WINDOW = w > 0 ? w / 2 : 1 << 30; }
@@ -283,6 +305,15 @@ int foldMain(int argc, char** argv) {
     // (--fast: the one path; --no-fp8: Apple GPUs have no FP8; --warm=: the front end's, read by nothing here)
     else if (!strcmp(a, "--fast") || !strcmp(a, "--no-fp8") || !strncmp(a, "--warm=", 7)) {}
     else { fprintf(stderr, "unknown flag %s\n", a); return 1; }
+  }
+  if (o.saveEmbeddings && (!serveDir.empty() || !o.frames.empty() || o.out == "/dev/null")) {
+    fprintf(stderr, "embedding export requires one local job with fixed passes and an output prefix\n");   // (cuda/ef2's)
+    return 1;
+  }
+  if (o.embeddingsOnly && (o.options.distogram || o.options.distogramProbs || o.options.scores)) {   // (it stops at the trunk)
+    fprintf(stderr, "--embeddings-only stops before the distogram and the confidence head: no --distogram-logits, "
+                    "--save-distogram or --confidence-arrays\n");
+    return 1;
   }
   if (foldBundle.empty() || esmcBundle.empty()) { fprintf(stderr, "--weights=<dir> and --esmc-weights=<dir>\n"); return 1; }
   if (lf::isFloat32ExportOrExit(foldBundle)) { fprintf(stderr, "%s is a float32 export: Metal reads af3-any-model's checkpoint\n", foldBundle.c_str()); return 1; }
