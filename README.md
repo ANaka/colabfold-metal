@@ -67,14 +67,19 @@ folds"):
   `--seed`, `--steps`, `--samples`, `--recycles` and the like (each port's `--help` lists them), and they win over the
   command's. A line that fails is reported by its line number and skipped, and the batch exits 1.
 - `--serve=<dir>` keeps a model loaded for each `./cf-<port> --server=<dir> --job=... --out=...` to fold warm.
-- A setting this port does not have (`--relax`, `--motif`, `--save-embeddings`) is refused on a line, as it is on a
-  single fold.
+- A setting this port does not have (`--relax`, `--save-embeddings`) is refused on a line, as it is on a single fold.
 
 `cf-af3` takes colabfold-cuda's experimental sampler variants (its `af3/README.md`; not defaults): `--update=multistep`
 (the exponential step on DPM-Solver++ 2M's extrapolation from the previous prediction), `--multistep-below=<A>` (only
 at noise levels under A), and `--schedule-split=<A>:<K>` (the geometric schedule in two segments, K steps down to A).
 Chai-1 refuses all three, and a model whose schedule ends its own way (boltz2, Protenix, OpenDDE, IntelliFold-2, Mol-1)
 refuses the split. `python3 af3/check_sampler.py` checks them.
+
+`cf-af3 --motif=<file>` is colabfold-cuda's motif inpainting: each diffusion step's denoised estimate has the listed
+atoms put at their target coordinates, the target first fitted rigidly onto the estimate's own atoms (so the motif keeps
+its shape and the fold chooses where it sits). Lines `<token> <atom> <x> <y> <z>`, a token 0-based or `-<asym id>` for
+a whole chain (a ligand's atoms by name), three at least; `--motif-until=<A>` stops it below that noise level. Every
+model but OpenDDE, Chai-1's sampler too. `python3 af3/check_motif.py` checks it.
 
 `cf-ef2` takes colabfold-cuda's ESMFold2 inference options (its `ef2/README.md`, "Inference options"; `--help` lists
 them): `--lm-mask-rate=P` masks ESM-C's input residues once from the seed, `--lm-dropout=P` sets the released 6B models'

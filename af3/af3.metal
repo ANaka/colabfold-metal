@@ -1675,6 +1675,10 @@ inline float lf_gaussian(ulong seed, uint step, ulong index) {
 // --update=multistep, cuda/af3's multistepK: the previous prediction moved into this step's frame (the rotation and shift
 // af3_augment gave x, about x's centroid), extrapolated with this one, x' = noisy + scale (noisy - D) for
 // D = (1 + w) d - w previous; then this prediction kept as the next step's previous. One thread an atom of a sample
+kernel void af3_step(LF_ARGS(StepArgs)) {
+  const ulong i = LF_INDEX;
+  if (i < a.total) a.x[i] = a.noisy[i] + a.scale * (a.noisy[i] - a.den[i]);
+}
 kernel void af3_multistep(LF_ARGS(MultistepArgs)) {
   const ulong i = LF_INDEX;
   if (i >= a.total) return;

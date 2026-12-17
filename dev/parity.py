@@ -48,6 +48,9 @@ CASES = {
         ("6mrr-12-multistep-below4", [f"--sequence={SEQ_6MRR}", "--seed=7", "--steps=12", "--update=multistep",
                                       "--multistep-below=4"]),
         ("boltz2-6mrr-multistep", ["--model=boltz2", f"--sequence={SEQ_6MRR}", "--seed=7", "--update=multistep"]),
+        # --motif: the crystal's N, CA, C over residues 20-34 (af3/check_motif.py writes the same lines)
+        ("6mrr-motif", [f"--sequence={SEQ_6MRR}", "--seed=7", f"--motif={FIX / '6mrr-motif-20-34.txt'}"]),
+        ("chai1-6mrr-motif", ["--model=chai1", f"--sequence={SEQ_6MRR}", "--seed=7", f"--motif={FIX / '6mrr-motif-20-34.txt'}"]),
     ],
 }
 

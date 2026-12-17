@@ -306,6 +306,7 @@ int foldInput(const std::string& dir, Options o) {
   runsAll += (int)runs.size();
   const size_t perBatch = std::max<size_t>(o.samples, 10);
   size_t atoms3 = mask.size() * 3;
+  resolveMotif(structural);                   // (--motif's atoms as this batch's dense slots)
   for (size_t c0 = 0; c0 < runs.size(); c0 += perBatch) {
     size_t cn = std::min(perBatch, runs.size() - c0);
     std::vector<uint64_t> batch;

@@ -144,6 +144,8 @@ struct EulerArgs { DP(float) x; CP(float) noisy; CP(float) den; u64 n; float sca
 // --update=multistep (cuda/af3's multistepK): x = noisy + scale (noisy - ((1 + w) d - w previous')), previous' the
 // previous prediction moved into this step's frame (the augmentation's rotation and shift about centroid c); then
 // previous = d
+// a step from a denoised estimate already computed (the fused one's arithmetic): x = noisy + scale (noisy - den)
+struct StepArgs { DP(float) x; CP(float) noisy; CP(float) den; u64 total; float scale; };
 struct MultistepArgs { DP(float) x; CP(float) noisy; CP(float) den; DP(float) prev; CP(float) mask; CP(float) c; CP(float) rot;
                        u64 atoms, total; float scale, w; };
 // boltz2's realign, a sample a threadgroup: noisy rigid-aligned onto the denoiser's answer over the weighted atoms, and

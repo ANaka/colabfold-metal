@@ -139,3 +139,32 @@ refuses all three and a model whose schedule ends its own way refuses the split,
   | 6mrr-12-multistep-below4 | 0.706 |
   | boltz2-6mrr-multistep | 0.437 |
 
+### 4. AF3's --motif and --motif-until (M2, 2026-12-17)
+
+Ported from cuda/af3: the file read into dense slots as `af3.cu` reads it (`resolveMotif`: a 0-based token, or a
+negative one for a whole chain by atom name; rf3's written names; at least three atoms; each refusal in CUDA's words),
+and `inpaintMotif` as `sampler.cuh`'s - per sample, the target fitted onto the estimate's own atoms by `rigid.cuh`'s
+Kabsch in float64 on the host, written over them. A step where the motif applies runs the denoiser unfused (its answer
+kept, inpainted, then stepped by `af3_step`, the fused step's arithmetic) - on the AF3 lineage, boltz2's realigning
+sampler, multistep, and Chai-1's sampler, whose every denoiser call is inpainted at the level it was asked at (CUDA's
+f6a40e37). The front end already made `--motif`'s path absolute; out of `notHere` (colabfold-cpp `metal-af3-motif`).
+
+- **`af3/check_motif.py`** passes, on 6MRR from its sequence with the crystal's N, CA, C over residues 20-34 (45 atoms)
+  as the motif. Its atoms' Kabsch RMSD to the target's shape:
+
+  | model | plain | `--motif` |
+  |---|---:|---:|
+  | af3 | 0.249 | 0.001 |
+  | af3, `--update=multistep` | 0.244 | 0.001 |
+  | boltz2 (realigning) | 0.184 | 0.000 |
+  | chai1 (its own sampler) | 0.312 | 0.004 |
+  | 6MRR + GOL, the chain's six atoms by name, the target its own shape enlarged 1.15x | 0.254 | 0.001 |
+
+  `--motif-until=1e9` is byte-identical to the plain fold; `--motif-until=4` 0.240 (the last steps the model's own).
+  The target moved by a rigid motion folds the same structure to 0.018 A (not 0: written to 0.001 A, carried through
+  25 steps). Refusals: two atoms, a token past the end, a name the token lacks, an unreadable file, OpenDDE. A
+  `--batch` with a `--motif` line then a plain one matches both cold folds (rms 0.0000) - the motif does not carry
+  over. Its cost: a host round trip a step, 6.55 -> 6.70 s of diffusion at 200 steps (+2%).
+- **The gate**: 42 of 42 at this Mac's baselines, 20 of 20 batched (a motif runs only when a file is given).
+- **Against CUDA: not yet.** `dev/parity.py af3` has `6mrr-motif` and `chai1-6mrr-motif`, with the same motif
+  file (`fixtures/6mrr-motif-20-34.txt`, the lines `af3/check_motif.py` writes).
