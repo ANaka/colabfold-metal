@@ -113,7 +113,16 @@ def main():
         ok = p.returncode == 0 and line and "0 residues with violations" in line and os.path.exists(relaxed) and hydrogens(relaxed) > 0
         print(f"  6mrr  {line or (p.stdout + p.stderr).strip().splitlines()[-1:]}" + ("" if ok else "  FAIL"))
         if ok:
-            print(f"        {hydrogens(relaxed)} hydrogens, heavy-atom shift from the fold {heavy_rmsd(out, relaxed):.3f} A")
+            # (the relax adds the chain's C-terminal OXT, as PDBFixer does in AlphaFold's: the fold has none, so the shift
+            # is over the atoms both have, and the one extra must be that OXT)
+            a, r = heavy(out), heavy(relaxed)
+            extra = sorted(r.keys() - a.keys())
+            if a.keys() - r.keys() or any(k[2] != "OXT" for k in extra):
+                print(f"        heavy atoms differ beyond the C-terminal OXT: {sorted(a.keys() ^ r.keys())}  FAIL")
+                failed.append("fold 6mrr atoms")
+            else:
+                shift = (sum(sum((x - y) ** 2 for x, y in zip(a[k], r[k])) for k in a) / len(a)) ** 0.5
+                print(f"        {hydrogens(relaxed)} hydrogens, {len(extra)} OXT added, heavy-atom shift from the fold {shift:.3f} A")
         else:
             failed.append("fold 6mrr")
     print("ok" if not failed else "FAILED: " + ", ".join(failed))
