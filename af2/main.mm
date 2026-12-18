@@ -2,7 +2,8 @@
 // DeepMind's checkpoint as af3-any-model publishes it (alphafold2/<model>.<storage>.bin.zst) read through the weight walk.
 //
 //   cf-af2 <input dir> --weights=<dir> [--out=fold.pdb] [--recycles=N] [--tolerance=A]
-//   [--raw-confidences] [--use-dropout [--seed=N]]
+//   [--raw-confidences] [--use-dropout [--seed=N]] [--relax]
+//   cf-af2 --relax-pdb=<in.pdb> --out=<out.pdb>    (AlphaFold 2's amber relax alone, on any predicted PDB: relax.mm)
 #include "af2.h"
 #include "af2_weights.h"
 #include "host.h"
@@ -13,6 +14,7 @@
 #include <dirent.h>
 #include <fcntl.h>
 #include <unistd.h>
+#include <algorithm>
 #include <cmath>
 #include <cstring>
 #include <fstream>
@@ -26,6 +28,8 @@ static inline char pdbChain(int k) {
 }
 
 extern const char* PORT_SOURCE;
+namespace omm_relax { std::string relaxPdbText(const std::string& pdb, int maxOuter, int maxIterations, unsigned seed, std::string& summary); }
+int relaxMain(int argc, char** argv);   // (relax.mm: cf-af2 --relax-pdb / --relax-check)
 
 namespace {
 const char* RESTYPE3[21] = {"ALA", "ARG", "ASN", "ASP", "CYS", "GLN", "GLU", "GLY", "HIS", "ILE", "LEU",
@@ -43,6 +47,9 @@ bool RAW_CONF = false;
 // single and pair as the structure module reads them (cuda/af2's); --embeddings-only: those and no structure
 bool SAVE_EMBEDDINGS = false, EMBEDDINGS_ONLY = false;
 bool SAVE_DISTOGRAM = false;   // --save-distogram: <stem>_distogram.npy, the head's probabilities, as cf-af3's
+// --relax: AlphaFold 2's amber relax on the fold (cpp/relax: run_alphafold.py's settings), written beside it as
+// <stem>_relaxed.pdb - on this GPU (relax.mm, relax_backend.h, relax.metal), as cuda/af2's
+bool RELAX = false;
 
 void appendMatrix2(std::string& j, const float* m, int L) {
   j.reserve(j.size() + (size_t)L * L * 7 + 16);
@@ -503,6 +510,14 @@ int foldInput(const std::string& dir, const std::string& out, int recycles, Drop
     if (p) release(p);
   DROP_EXTRA = DROP_MAIN = DROP_TEMPLATE = DropMasks{};
   releaseScratch();
+  if (RELAX) {   // (after the fold's buffers are given back: the relax allocates its own)
+    if (*std::max_element(aatype.begin(), aatype.end()) > 19) { fprintf(stderr, "Error: --relax takes the 20 standard residues: an X has no atoms\n"); return 1; }
+    const double r0 = now();
+    std::string summary; const std::string relaxed = omm_relax::relaxPdbText(text, 3, 0, 0, summary);
+    const std::string stem = out.size() > 4 && out.substr(out.size() - 4) == ".pdb" ? out.substr(0, out.size() - 4) : out;
+    writeWhole(stem + "_relaxed.pdb", relaxed.data(), relaxed.size());
+    printf("relaxed: %s  -> %s_relaxed.pdb  (%.0f ms)\n", summary.c_str(), stem.c_str(), ms(r0));
+  }
   return 0;
 }
 
@@ -525,6 +540,7 @@ int foldMain(int argc, char** argv) {
     else if (!strcmp(a, "--detach-output")) DETACH = true;
     else if (!strcmp(a, "--raw-confidences")) RAW_CONF = true;
     else if (!strcmp(a, "--save-distogram")) SAVE_DISTOGRAM = true;
+    else if (!strcmp(a, "--relax")) RELAX = true;
     else if (!strcmp(a, "--save-embeddings")) SAVE_EMBEDDINGS = true;
     else if (!strcmp(a, "--embeddings-only")) SAVE_EMBEDDINGS = EMBEDDINGS_ONLY = true;
     else if (!strcmp(a, "--use-dropout")) dropout.enabled = true;
@@ -577,10 +593,10 @@ int foldMain(int argc, char** argv) {
                 {"mtmpl", "att"}, {"mtmpl", "tri"}, {"mtmpl", "tr"}, {"mtmpl", "ln"}, {"sm", "head"}});
   if (!serveDir.empty()) {
     // (the server's own settings, every job's start: a job refused part-way through its flags leaves none behind)
-    const double tol0 = TOLERANCE; const bool saveDistogram0 = SAVE_DISTOGRAM, raw0 = RAW_CONF;
+    const double tol0 = TOLERANCE; const bool saveDistogram0 = SAVE_DISTOGRAM, raw0 = RAW_CONF, relax0 = RELAX;
     serveJobs("af2", serveDir, [&](const std::string& input, const std::vector<std::string>& flags) {
       std::string jobOut = "fold.pdb"; int jobRecycles = -1; FRAMES_DIR.clear();
-      TOLERANCE = tol0; SAVE_DISTOGRAM = saveDistogram0; RAW_CONF = raw0;
+      TOLERANCE = tol0; SAVE_DISTOGRAM = saveDistogram0; RAW_CONF = raw0; RELAX = relax0;
       DropoutOptions jobDropout{dropout.enabled};
       for (auto& f : flags) {
         if (!f.compare(0, 6, "--out=")) jobOut = f.substr(6);
@@ -591,10 +607,11 @@ int foldMain(int argc, char** argv) {
         else if (f == "--use-dropout") jobDropout.enabled = true;
         else if (!f.compare(0, 7, "--seed=")) { if (!jobDropout.setSeed(f.c_str() + 7)) return 1; }
         else if (f == "--raw-confidences") RAW_CONF = true;
+        else if (f == "--relax") RELAX = true;
         else if (f == "--fast") {}         // (the only path this port has)
         else {     // 🔴 refused by name: a flag this loop did not know folded as though it were not there (as cuda/af2)
           fprintf(stderr, "%s: not a flag a served fold takes - a job sets the fold's own settings (--out, --recycles, "
-                          "--tolerance, --frames, --save-distogram, --raw-confidences, --use-dropout, --seed); the rest are "
+                          "--tolerance, --frames, --save-distogram, --raw-confidences, --relax, --use-dropout, --seed); the rest are "
                           "the server's, given when it starts\n", f.c_str());
           return 1;
         }
@@ -604,7 +621,7 @@ int foldMain(int argc, char** argv) {
       M.loadInput(input);
       int code = foldInput(input, jobOut, jobRecycles, jobDropout);
       M.unloadInput();
-      TOLERANCE = tol0; SAVE_DISTOGRAM = saveDistogram0; RAW_CONF = raw0;
+      TOLERANCE = tol0; SAVE_DISTOGRAM = saveDistogram0; RAW_CONF = raw0; RELAX = relax0;
       return code;
     });
     exit(0);
@@ -635,6 +652,7 @@ int main(int argc, char** argv) {
   lf::canonicalWeightsArgs(argc, argv);   // (--bundle=, --int8=, --fold-bundle=, ...: the old names, cpp/featurise/weights_dir.h)
   lf::standalone::AF2_DROPOUT = true;     // (--use-dropout: this port has it)
   if (argc == 2 && !strcmp(argv[1], "--specs-name")) { printf("%s\n", specsName("af2").c_str()); return 0; }
+  if (argc >= 2 && (!strncmp(argv[1], "--relax-pdb=", 12) || !strncmp(argv[1], "--relax-check=", 14))) return relaxMain(argc, argv);
   if (argc < 2 || !strncmp(argv[1], "--", 2) || !strcmp(argv[1], "-h")) return lf::standalone::main("af2", argc, argv, foldMain);
   return foldMain(argc, argv);
 }

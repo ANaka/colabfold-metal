@@ -58,3 +58,30 @@ struct SidechainArgs { CP(float) unnorm; CP(float) rig; CP(int) aatype; CP(float
 struct PaeTmArgs { CP(float) logits; DP(float) pae; DP(float) tm; u64 pairs; float d0; uint pad; };
 struct SymmetriseArgs { CP(float) x; DP(float) y; uint L, C; };
 struct Contact8Args { CP(float) logits; DP(float) out; u64 pairs; };
+
+// ---------------------------------------------------------------- the relax (relax.metal, relax_backend.h)
+// AlphaFold 2's amber relax (cpp/relax) in float: positions as displacements x from a start x0, both [n][3] nm.
+// The terms as the device holds them; a pair's sign +1 adds it, -1 takes it out (an excluded pair the mask missed);
+// a spring to a point (j < 0) holds off = x0_i - p, so x_i - p = off + x_i's displacement
+struct RxPair { int i, j; float qq, sig, ep, sign; };          // qq: 138.935456 q_i q_j; ep: 4 epsilon
+struct RxBond { int i, j; float r0, k; };
+struct RxAngle { int i, j, l; float th0, k; };
+struct RxTorsion { int i, j, l, m; float per, phase, k; };
+struct RxSpring { int i, j; float d, k; float off[3]; };
+// each 32-atom block's atoms relative to its first (xf [n][4]) and its box (centre, half extent: box [blocks][4])
+struct RxPrepArgs { CP(float) x0; CP(float) x; DP(float) xf; DP(float) box; uint n, pad; };
+// the tiles of 32 x 32 atoms, a simdgroup a row of them (tiles [nt][4]: I, the first J, how many); amber: qse [n][4]
+// (q sqrt(138.935456), sigma / 2, sqrt(4 epsilon), the disulfide tag) and the exclusion masks exm [n][2]; hydrogens:
+// mobile [n] (the 1/r^4 term within 1 nm). Forces added into f atomically, each row's energy into energy[row]
+struct RxTilesArgs { CP(int) tiles; CP(float) xf; CP(float) x0; CP(float) x; CP(float) box; CP(float) qse; CP(u64) exm;
+                     CP(uchar) mobile; DP(float) f; DP(float) energy; uint n, nt; };
+// every bonded term, a thread a term in this order; each simdgroup's energy into energy[thread / 32]
+struct RxTermsArgs { CP(RxPair) p; CP(RxBond) b; CP(RxAngle) an; CP(RxTorsion) t; CP(RxSpring) s; CP(RxSpring) c;
+                     CP(float) x0; CP(float) x; DP(float) f; DP(float) energy; uint np, nb, na, nt, ns, nc; };
+// AlphaFold's clash check: residues i (the grid's y) and j, x [N][14][4] (x, y, z, radius; radius < 0 absent), A
+struct RxClashArgs { CP(float) x; CP(int) index; DP(uchar) hit; uint N, pad; };
+// the L-BFGS vectors (n3 = 3n floats each; S, Y [m][n3]); a kernel's per-threadgroup partial sums into
+// out[q * 128 + group], summed on the host in double. mask (per atom, may be null): only those atoms move
+struct RxLbArgs { CP(float) x0; DP(float) x; DP(float) g; DP(float) xp; DP(float) gp; DP(float) d; DP(float) S; DP(float) Y;
+                  DP(float) f; CP(uchar) mask; DP(float) out; uint n3, groups; float step; uint e, bound, pad;
+                  float cs[6], cy[6], gamma, pad2; };

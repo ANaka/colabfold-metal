@@ -22,7 +22,7 @@ same input, at the usual Metal-against-CUDA band: no new tolerance.
 | AF3 | `--schedule-split=<A>:<K>`, `--multistep-below=<A>` | `af3/src/sampler.cuh` (the comment at line ~311) | Two variants of the sampler's noise schedule and step. Host-side schedule arithmetic, not kernels |
 | AF3 | `--motif=<file>`, `--motif-until=<A>` | `af3/src/sampler.cuh` (line ~328), `af3/src/af3.cu` | Motif inpainting: each step's denoised estimate has the listed atoms replaced by their targets, after a rigid fit of the targets onto the estimate's own atoms. One small fit and a scatter a step |
 | AF3, AF2, ESMFold2 | `--save-embeddings` (and AF3's `--embeddings-only`) | `af3/src/af3.cu`, `af2/src/af2.cu`, `ef2/src/ef2.cu`; `af3/test_embeddings.py` | Write the trunk's last single and pair representations as `.npy`. `--embeddings-only` also skips diffusion and confidence |
-| AF2 | `--relax` | `af2/src/af2.cu` (line ~432), `omm/relax/` | AlphaFold 2's amber relax, run natively on the GPU (an L-BFGS minimiser over amber99sb with AF2's violation terms). By far the largest: it is a port of `omm/relax` to Metal |
+| AF2 | `--relax` | `af2/src/af2.cu` (line ~432), `omm/relax/` | **Ported (2026-12-18)**: the procedure moved into colabfold-cpp's `relax/` and both ports supply only the device half - here `af2/relax.metal`, `af2/relax_backend.h`, `af2/relax.mm`; `af2/relax_gate.py` checks it |
 
 For each: add the flag to the port's cold fold and to its server's per-job flags (reset to the server's own value at
 each job, as `--msa-draw` and `--inputs-window` are in `af3/main.mm` and `ef2/main.mm`), then remove its name from
