@@ -202,3 +202,38 @@ comment there said that was cuda/af3's, which it no longer is.
 - **The gates**: af2 45/45, ef2 27/27, af3 42/42 at this Mac's baselines, every served and batched arm ok.
 - **Against CUDA: not yet.** `dev/parity.py` has `6mrr-embeddings` for af3 and ef2 and an `af2` list (`6mrr-embeddings`,
   `5caj-msa-embeddings`), compared array by array.
+
+### 6. Against CUDA (M2 against A100, 2026-12-18)
+
+`dev/parity.py` for ef2, af3 and af2: the M2 at colabfold-metal `main` 19fdc08, the A100 at colabfold-cuda 4d3119f3 (cpp
+a5aae9c; its folds on branch `parity-a100`). All 18 cases fold on both. A difference between the machines is read
+against the same case without its flag. Each flag's effect, the case's CA RMSD to its control, on each machine:
+
+| flag (control -> case) | M2 | A100 |
+|---|---:|---:|
+| af3 `--schedule-split=4:10` (25 steps) | 2.639 | 2.435 |
+| af3 `--update=multistep` (25 steps: w held at 0 above ~1 A) | 0.005 | 0.002 |
+| af3 `--update=multistep` (12 steps) | 0.559 | 0.396 |
+| af3 `--update=multistep --multistep-below=4` (12 steps) | 0.057 | 0.070 |
+| af3 `--motif` | 0.122 | 0.120 |
+| af3 `--save-embeddings` | 0.000 | 0.000 |
+| ef2 `--lm-mask-rate=0.3` (two chains) | 15.980 | 15.655 |
+| ef2 `--msa-max-depth=64 --msa-column-mask-rate=0.2 --lm-dropout=0.1` (5CAJ, 6B) | 0.236 | 0.274 |
+
+The motif's atoms land 0.001 A from the target's shape on both (0.215 and 0.233 without it; Chai-1's 0.005 and
+0.006). Between the machines, case by case:
+
+- **ESMFold2**: CA 0.18-0.40 A where the fold is confident (5CAJ 0.181/0.182, two-chain 6MRR 0.245, the fast 6B with
+  `--lm-dropout` 0.399); pTM within 0.0035 everywhere, ipTM within 0.004. The arrays: distogram logits relRMS
+  1.2-2.4e-2, pAE 2.7e-2 to 2.4e-1, pLDDT 2.2e-2 to 2.3e-1 (largest with all three MSA options, whose fold still agrees
+  to 0.182 A, pTM 0.9876/0.9871), `pair_chains_iptm` 2.6-3.1e-2. The masked-LM fold (pLDDT 53) is 2.9 A apart, and the
+  single-chain 6MRR at 1.7 A, at pLDDT 78. Embeddings: `single_inputs` 3.4e-5, the pair 2.3e-2.
+- **AF3**: the 12-step folds 0.37-0.74 A apart and 0.72-0.96 A from the crystal on both. At 200 steps seed 7 (every
+  case's seed) is one of the trajectories that part: the plain fold is 2.29 A from the crystal on the M2 and 0.77 on
+  the A100, pLDDT 88.05 and 87.17. That is the control, and every 200-step case carries it (the gate's seed 42 is 0.737
+  and 0.612). boltz2 with multistep 0.45 A apart. Embeddings: single relRMS 7.4e-4, pair 2.4e-2.
+- **AF2**: CA 0.015 A (6MRR) and 0.017 A (5CAJ with its alignment) apart, pLDDT within 0.1, pTM to 4 places.
+  Embeddings: pair 1.9-2.0e-2, single 0.9-1.8e-2.
+
+Each flag does the same thing on both machines. What differs between them is what every control already shows: the
+trunk's half-precision pair (relRMS ~2e-2 in every pair array) and where a low-confidence trajectory lands.
