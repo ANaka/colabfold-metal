@@ -137,6 +137,9 @@ for port in "${ports[@]}"; do
   # cpp/featurise has its own, and putting both on the search path makes which one a port gets an accident of
   # flag order. The include names its model.
   inc=(-I "$here/core" -I "$pdir" -I "$build" -I "$here/cpp/featurise" -I "$here/cpp")
+  # (af2 links AlphaFold 2's amber relax - cf-af2 --relax: the procedure is cpp/relax's, shared with colabfold-cuda,
+  # and this port's relax_backend.h, relax.mm and relax.metal its device half)
+  [ "$port" != af2 ] || inc+=(-I "$here/cpp/relax")
   clang++ "${flags[@]}" $opt "${inc[@]}" -x objective-c++ "${srcs[@]}" "$build/$port-source.cpp" \
     -x none "${core_objs[@]}" "${extra[@]}" "${link[@]}" -o "$here/cf-$port.building"
   mv "$here/cf-$port.building" "$here/cf-$port"

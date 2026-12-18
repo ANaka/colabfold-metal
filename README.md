@@ -67,7 +67,7 @@ folds"):
   `--seed`, `--steps`, `--samples`, `--recycles` and the like (each port's `--help` lists them), and they win over the
   command's. A line that fails is reported by its line number and skipped, and the batch exits 1.
 - `--serve=<dir>` keeps a model loaded for each `./cf-<port> --server=<dir> --job=... --out=...` to fold warm.
-- A setting this port does not have (AF2's `--relax`) is refused on a line, as it is on a single fold. AF3 takes
+- A setting a port does not have is refused on a line, as it is on a single fold. AF3 takes
   `--save-embeddings` on a line; AF2 and ESMFold2 take it on a single fold only, as colabfold-cuda's do.
 
 `cf-af3` takes colabfold-cuda's experimental sampler variants (its `af3/README.md`; not defaults): `--update=multistep`
@@ -101,6 +101,13 @@ the alignment's row order too, which `std::shuffle` gave differently on a Mac un
 `./cf-af2 --use-dropout --seed=N` samples an AlphaFold 2 monomer with ColabFold's inference-time dropout (`eval_dropout`:
 the extra MSA, Evoformer and template stacks, fresh masks each pass), off by default. Its masks are colabfold-cuda's,
 bit for bit, so a seed draws the same ones on both; with ColabFold's own masks the fold is ColabFold's to 0.015 A.
+
+`./cf-af2 --relax` runs AlphaFold 2's amber relax on the fold (`alphafold.relax` with `run_alphafold.py`'s settings:
+PDBFixer's cleaning, hydrogens, restrained L-BFGS over amber99sb, the violation check) on this GPU and writes
+`<stem>_relaxed.pdb` beside it. The procedure is colabfold-cpp's `relax/`, shared with colabfold-cuda; this port's half
+is the device's (`af2/relax.metal`, `af2/relax_backend.h`), in float - Apple GPUs have no double. `./cf-af2
+--relax-pdb=<in.pdb> --out=<out.pdb> [--seed=N]` relaxes any predicted protein PDB alone, and `python3
+af2/relax_gate.py` holds it to AlphaFold's own relax.
 
 `--search` sends the protein chains to the ColabFold MMseqs2 server (api.colabfold.com) for their alignments;
 `--msa-server=<url>` names another. No environment variable is read: every setting is a flag.
