@@ -615,6 +615,9 @@ constant float CHI_PI_PERIODIC[21 * 4] = {
     0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0,
     0, 0, 0, 0};
 // monomer: aatype(22) | torsion sin, cos(14) | alt torsion sin, cos(14) | torsion mask(7) = 57, and the row's mask (psi's)
+// A torsion whose mask is 0 has its sine and cosine set to 0 (the mask still goes in). Stock AF2 feeds the roundoff of a
+// frame built from padded (0, 0, 0) atoms there; colabfold-cuda's af2/oracle.py excludes them too
+// (exclude_missing_torsions), and the multimer kernel below already masks its chis.
 kernel void af2_template_torsion(LF_ARGS(TorsionFeatArgs)) {
   uint i = (uint)LF_INDEX;
   if (i >= a.L) return;
@@ -653,7 +656,7 @@ kernel void af2_template_torsion(LF_ARGS(TorsionFeatArgs)) {
     float y = e1[0] * d[0] + e1[1] * d[1] + e1[2] * d[2], z = e2[0] * d[0] + e2[1] * d[1] + e2[2] * d[2];
     float nn = sqrt(z * z + y * y + 1e-8f);
     float sn = z / nn, cs = y / nn;
-    if (t == 0 && i == 0) sn = cs = 0.f;     // (the first residue's pre-omega: defined as zero)
+    if (!tm[t]) sn = cs = 0.f;     // (a torsion missing an atom - the first pre-omega, after a gap, an unresolved chi - is excluded)
     if (t == 2) { sn = -sn; cs = -cs; }
     float alt = t >= 3 ? 1.f - 2.f * CHI_PI_PERIODIC[aa * 4 + t - 3] : 1.f;
     f[22 + t * 2] = (half)sn; f[22 + t * 2 + 1] = (half)cs;
