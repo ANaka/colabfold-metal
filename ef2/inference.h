@@ -52,7 +52,8 @@ struct InferenceOptions {
 inline void inferenceHelp() {
   printf("\nESMFold2 inference options:\n"
          "  --lm-mask-rate=P         mask residue tokens before ESM-C (default 0)\n"
-         "  --lm-dropout=P           pair dropout per pass (released models, default 0.3)\n"
+         "  --lm-dropout=P           language-model pair dropout (default 0.3: each pass on released models, once a fold on\n"
+         "                           the experimental ones; 0 turns it off)\n"
          "  --msa-max-depth=N        rows drawn per pass including the query (full models)\n"
          "  --msa-column-mask-rate=P column mask probability (full models)\n"
          "  --distogram-logits       also save raw pair logits as _distogram_logits.npy\n"
