@@ -42,7 +42,31 @@ each job, as `--msa-draw` and `--inputs-window` are in `af3/main.mm` and `ef2/ma
 
 (For the Mac: what was ported, what each check gave, what was left.)
 
-### ESMFold2 `--samples=N` (written on the A100 box, 2026-12-19: NOT BUILT HERE)
+### ESMFold2's language-model dropout on the experimental models (written on the A100 box, measured on the M2, 2026-12-19)
+
+colabfold-cuda #67: biohub's `fold()` sets `lm_dropout` 0.3 on the experimental tier too (`ef2-fast-600m`, the default
+model), and `EsmFold2ExperimentalModel` drops out `lm_z` once before adding it to z_init. CUDA did not, and refused
+`--lm-dropout` there; it now drops it out once a fold (`zInitLmDropout`). This branch does the same in `ef2/main.mm`:
+one `ef2_dropout` over `lmZ` before `zInit`, stream `0x4c5a` from the fold's seed - CUDA's draw, element for element.
+The released models are unchanged.
+
+To check on the Mac:
+- it builds; `./cf-ef2 ... --lm-dropout=0` on 6MRR gives this Mac's previous fold byte for byte;
+- `python3 ef2/gate.py`: the default model's fold cases MOVE (on the A100: 5CAJ 2.046 -> 1.782 A, 6MRR 1.674 -> 1.683,
+  6MRR-gol 1.650 -> 1.570, kras-sotorasib pLDDT 88.3 -> 87.0); re-record this chip's baseline with `--write` once
+  they look right, served and batched still held to their cold folds;
+- against CUDA (#67's build): the default fold of 6MRR and 5CAJ within the usual band.
+
+Measured on the M2 (rebased on #25's `--samples`):
+- builds; `--lm-dropout=0` on 6MRR is main's fold byte for byte (the PDB and both JSONs);
+- `python3 ef2/gate.py`: the default model's cases moved - 5CAJ 2.305 -> 2.238 A (pLDDT 91.96 -> 91.67), 6MRR
+  0.816 -> 1.314 A (78.51 -> 77.79), 6MRR-gol 1.653 -> 1.550 A, kras-sotorasib pLDDT 88.22 -> 86.91 - and the
+  rest within the bars; `gate-baseline.m2.json` re-recorded with `--write`. Served, batched and the `samples` arm
+  (dropout on) all held to their cold folds. 6MRR is the one that moves the other way from the A100 (1.674 -> 1.683
+  there): the M2's previous 0.816 was the low side, and 1.314 is nearer the A100's 1.42 baseline;
+- not run: against CUDA (no CUDA machine here).
+
+### ESMFold2 `--samples=N` (written on the A100 box, measured on the M2, 2026-12-19)
 
 colabfold-cuda's `ef2-samples` branch adds `--samples=N` to `cf-ef2` (the cold fold and a served or batched job's
 flags), and colabfold-cpp's `ef2-samples` passes it through the front end. This branch ports it to `ef2/main.mm` the
@@ -56,6 +80,12 @@ To check on the Mac:
   moves), and the `samples` arm: sample 0 byte for byte the one-sample fold, `--out` the best sample, sample 1 the
   same at N = 2 and 3, N = 3 served and batched held to its cold fold;
 - against CUDA: `--samples=3` on 6MRR and 1BRS within the usual band, sample by sample.
+
+Measured on the M2 (colabfold-metal #25, before it merged): builds; `python3 ef2/gate.py` passes - all eight cases at
+this Mac's baseline, and the `samples` arm, cold, served and batched; the AF2 gate (12 cases, served, batch) and the
+AF3 gate (all 20 cases, AlphaFold 3's nine included, batch, `--defaults`) pass, for the four cpp commits the pin
+brought. Not run: against CUDA.
+
 
 ### 1-2. ESMFold2's inference options (M2, 2026-12-17)
 

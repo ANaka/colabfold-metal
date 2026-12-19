@@ -63,10 +63,6 @@ int foldInput(const Opts& given) {
       fprintf(stderr, "--msa-max-depth and --msa-column-mask-rate require a model with an MSA encoder\n");
       return 1;
     }
-    if (opts.lmDropout >= 0 && !parcae) {
-      fprintf(stderr, "--lm-dropout requires a released model with the language-model recycle\n");
-      return 1;
-    }
   }
   if (opts.lmDropout < 0) opts.lmDropout = EF2_FOLD_LM_DROPOUT;
   if (msaEncoder && !opts.msaDepth) opts.msaDepth = (int)M.meta("meta/msaMaxDepth");
@@ -134,6 +130,14 @@ int foldInput(const Opts& given) {
   mem("language model");
   // z_init and the trunk
   float* zi = allocT<float>((size_t)T * T * C);
+  // the experimental models' language-model dropout (cuda/ef2's zInitLmDropout): biohub's fold() sets lm_dropout 0.3
+  // on this tier too, and EsmFold2ExperimentalModel drops out lm_z ONCE before adding it to z_init - one mask a fold,
+  // the same draw as CUDA's (stream "LZ", indexed by the element's place in the pair). The released models' recycle
+  // drops out its own injection each pass (foldingTrunk)
+  if (!parcae && opts.lmDropout > 0) {
+    const size_t n = (size_t)T * T * C;
+    run1d("ef2_dropout", n, DropoutArgs{lmZ, lmZ, n, o.seed, 0x4c5aull, (float)opts.lmDropout, 0});
+  }
   zInit(T, C, sInputs, Si, parcae ? nullptr : lmZ, zi);
   if (msaEncoder) {        // the full ESMFold2: the alignment's encoder over z_init, which it replaces
     double m0 = now();

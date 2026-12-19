@@ -68,8 +68,9 @@ inline uint64_t msaPassSeed(uint64_t seed, int pass) { return seed ^ 0x4d5341ull
 void msaEncode(float* zi, const float* sInputs, int T, int C, int Si, uint64_t seed, int pass = 0, int depthLimit = 0,
                float maskRate = -1);
 extern std::function<void(float*, int)> EF2_PASS_MSA;
-// the language model's per-pass dropout: biohub's ESMFold2Processor.fold sets 0.3 on every released model over the
-// checkpoints' 0.25 (meta/lmDropout); cuda/ef2's trunk.cuh
+// the language model's dropout: biohub's ESMFold2Processor.fold sets 0.3 on every model - on a released one a fresh
+// mask each pass, over the checkpoints' 0.25 (meta/lmDropout); on the experimental tier one mask a fold over z_init's
+// language-model term (main.mm); cuda/ef2's trunk.cuh
 constexpr float EF2_FOLD_LM_DROPOUT = 0.3f;
 // lmZ, seed: the released models' recycle (parcae: f/recycle/decay) reads the language model's pair every pass
 // lmDropout: --lm-dropout, the language model's pair dropped each pass (EF2_FOLD_LM_DROPOUT unless set)
