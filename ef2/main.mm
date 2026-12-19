@@ -29,7 +29,8 @@ struct Opts { std::string dir, out = "fold.pdb", frames; uint64_t seed = 0; Samp
               bool stepsGiven = false, profile = false, seedGiven = false; InferenceOptions options;
               // --save-embeddings: <stem>_single_inputs.npy (T x Si, the trunk reads s_inputs and updates only z) and
               // _pair_embeddings.npy (T x T x C, the trunk's z), as cuda/ef2 writes them; --embeddings-only: those alone
-              bool saveEmbeddings = false, embeddingsOnly = false; };
+              bool saveEmbeddings = false, embeddingsOnly = false;
+              int samples = 1; };   // (--samples=N: diffusion samples from the one trunk - cuda/ef2's, foldInput)
 
 double ms(double since) { return (now() - since) * 1e3; }
 void mem(const char* at) {        // (--mem: core's memoryReport)
@@ -78,6 +79,13 @@ int foldInput(const Opts& given) {
     sampler.sMax = M.meta("meta/samplerSigmaMax"); sampler.maxSigma = M.meta("meta/samplerMaxSigma");
   }
   if (!o.frames.empty() && !framesDirReady(o.frames)) return 1;
+  // --samples=N (cuda/ef2's): sample k is the sampler from seed + (k << 32), so sample 0 is the one-sample fold; each
+  // is scored by the whole confidence head, the best written as --out and every one beside it as <stem>_sample<k>
+  const int NSAMP = o.samples;
+  if (NSAMP > 1 && (!o.frames.empty() || o.embeddingsOnly)) {
+    fprintf(stderr, "--samples=N: one sample with %s\n", !o.frames.empty() ? "--frames" : "--embeddings-only");
+    return 1;
+  }
   int T = (int)M.meta("meta/tokens");
   // the residual scale is the architecture's, sqrt(layers / 36) (esm's EsmcTransformerStack; biohub's 300M runs 0.912871)
   // (af3-any-model's ESM-C blob carries no header: its shapes say the tower - 80 blocks of 2560, heads of 64)
@@ -217,24 +225,49 @@ int foldInput(const Opts& given) {
   }
   if (o.profile) profileStart();
   std::vector<float> coords = sample(dn, sampler, o.seed, &stepsRun, onStep);
+  std::vector<std::vector<float>> moreCoords;   // (samples 1 ..: the same denoiser, the sampler's seed + (k << 32))
+  for (int k = 1; k < NSAMP; ++k) moreCoords.push_back(sample(dn, sampler, o.seed + ((uint64_t)k << 32), nullptr, nullptr));
   if (o.profile) profileReport("sampler", 30);
   mem("sampler");
   freeDenoiser(dn);
   releaseScratch({"dc.", "dtr.", "tb.", "dn.", "atom.", "ada."});
-  printf("sampler %.1f ms (%d steps)\n", ms(t0), stepsRun);
+  if (NSAMP > 1) printf("sampler %.1f ms (%d steps x %d samples)\n", ms(t0), stepsRun, NSAMP);
+  else printf("sampler %.1f ms (%d steps)\n", ms(t0), stepsRun);
   if (!M.has("f/confidence/pae")) die("the weights carry no confidence head");
   t0 = now();
   float* xd = uploadNew(coords.data(), (size_t)A * 3);
   if (o.profile) profileStart();
-  Confidence conf = confidenceHead(T, A, z, sInputs, Si, xd, opts.scores && o.out != "/dev/null");
+  // (the head takes the trunk's z and builds its pair in place: with several samples a host copy of z is taken before
+  // sample 0's call, which then runs exactly as a one-sample fold's, and each later sample gets a fresh z from it)
+  const int* asymH = M.hostI("asym_id"); bool chains = false; for (int t = 1; t < T; ++t) chains |= asymH[t] != asymH[0];
+  auto rankScore = [&](const Confidence& c) { return chains ? 0.8 * c.iptm + 0.2 * c.ptm : c.ptm; };
+  const bool writing = o.out != "/dev/null";
+  std::vector<float> zCopy; if (NSAMP > 1) zCopy = download(z, (size_t)T * T * C);
+  Confidence conf; int best = 0;
+  for (int k = 0; k < NSAMP; ++k) {
+    if (k) { z = uploadNew(zCopy.data(), zCopy.size()); upload(xd, moreCoords[k - 1].data(), (size_t)A * 12); }
+    Confidence c = confidenceHead(T, A, z, sInputs, Si, xd, opts.scores && writing);
+    if (NSAMP == 1) { conf = std::move(c); break; }
+    printf("  sample %d: mean pLDDT %.2f  pTM %.4f", k, 100 * c.meanPlddt, c.ptm);
+    if (chains) printf("  ipTM %.4f", c.iptm);
+    printf("  ranking %.4f\n", rankScore(c));
+    if (writing) {
+      const std::string nm = stem + "_sample" + std::to_string(k) + o.out.substr(stem.size());
+      std::vector<float> bk(A); for (int a = 0; a < A; ++a) bk[a] = 100.f * c.plddtAtom[a];
+      writePdb(o.dir + "/pdb.template", nm, k ? moreCoords[k - 1] : coords, &bk);
+      writeConfidences(nm, T, c, contacts);
+    }
+    if (k == 0 || rankScore(c) > rankScore(conf)) { conf = std::move(c); best = k; }
+  }
+  zCopy = {};
+  if (NSAMP > 1) { printf("best: sample %d\n", best); if (best) coords = moreCoords[best - 1]; }
   if (o.profile) profileReport("confidence", 25);
   mem("confidence");
   printf("confidence %.1f ms\n", ms(t0));
   std::vector<float> bf(A);
   for (int a = 0; a < A; ++a) bf[a] = 100.f * conf.plddtAtom[a];
   printf("mean pLDDT %.2f  pTM %.4f", 100 * conf.meanPlddt, conf.ptm);
-  { const int* asym = M.hostI("asym_id"); bool chains = false; for (int t = 1; t < T; ++t) chains |= asym[t] != asym[0];
-    if (chains) printf("  ipTM %.4f", conf.iptm); }
+  if (chains) printf("  ipTM %.4f", conf.iptm);
   printf("\n");
   writePdb(o.dir + "/pdb.template", o.out, coords, &bf);
   if (o.out != "/dev/null") writeConfidences(o.out, T, conf, contacts);   // (as af3's: no <stem>_*.json beside /dev/null)
@@ -275,6 +308,12 @@ bool passesFlag(const char* a, int& passes) {
   fprintf(stderr, "--passes=N takes N >= 1\n");
   return false;
 }
+// --samples=N, 1 <= N <= 64 (cuda/ef2's)
+bool samplesFlag(const char* v, int& n) {
+  char* end = nullptr; const long k = strtol(v, &end, 10);
+  if (!*v || *end || k < 1 || k > 64) { fprintf(stderr, "--samples=N takes 1 <= N <= 64\n"); return false; }
+  n = (int)k; return true;
+}
 int foldMain(int argc, char** argv) {
   if (argc < 2) { fprintf(stderr, "usage: cf-ef2 <input dir> --weights=<dir> --esmc-weights=<dir> [--out=fold.pdb]\n"); return 1; }
   std::string foldBundle, esmcBundle, serveDir;
@@ -287,6 +326,7 @@ int foldMain(int argc, char** argv) {
     else if (!strncmp(a, "--out=", 6)) o.out = a + 6;
     else if (!strncmp(a, "--seed=", 7)) { o.seed = strtoull(a + 7, nullptr, 10); o.seedGiven = true; }
     else if (!strncmp(a, "--steps=", 8)) { o.sampler.steps = atoi(a + 8); o.stepsGiven = true; }
+    else if (!strncmp(a, "--samples=", 10)) { if (!samplesFlag(a + 10, o.samples)) return 1; }
     else if (samplerFlag(a, o.sampler)) {}                       // --schedule=, --update=, --no-churn (diffusion.mm)
     else if (!strncmp(a, "--frames=", 9)) o.frames = a + 9;
     else if (!strncmp(a, "--serve=", 8)) serveDir = a + 8;
@@ -371,6 +411,7 @@ int foldMain(int argc, char** argv) {
         else if (f == "--defaults") jobDefaults = true;
         else if (!f.compare(0, 7, "--seed=")) { j.seed = strtoull(f.c_str() + 7, nullptr, 10); j.seedGiven = true; }
         else if (!f.compare(0, 8, "--steps=")) { j.sampler.steps = atoi(f.c_str() + 8); j.stepsGiven = true; }
+        else if (!f.compare(0, 10, "--samples=")) { if (!samplesFlag(f.c_str() + 10, j.samples)) return 1; }
         else if (!f.compare(0, 9, "--passes=")) { jobPasses = true; if (!passesFlag(f.c_str(), j.passes)) return 1; }
         else if (samplerFlag(f.c_str(), j.sampler, &badFlag)) {}
         else if (!f.compare(0, 9, "--frames=")) j.frames = f.substr(9);
@@ -380,7 +421,7 @@ int foldMain(int argc, char** argv) {
         else if (f == "--fast") {}         // (the only path this port has)
         else {     // 🔴 refused by name: a flag this loop did not know folded as though it were not there
           fprintf(stderr, "%s: not a flag a served fold takes - a job sets the fold's own settings (--out, --seed, "
-                          "--steps, --passes, --defaults, the sampler's, --frames, --msa-draw, --inputs-window, the inference options: "
+                          "--steps, --samples, --passes, --defaults, the sampler's, --frames, --msa-draw, --inputs-window, the inference options: "
                           "--save-distogram, --distogram-logits, --confidence-arrays, --lm-mask-rate, --lm-dropout, --msa-max-depth, "
                           "--msa-column-mask-rate); the rest "
                           "are the server's, given when it starts\n", f.c_str());
