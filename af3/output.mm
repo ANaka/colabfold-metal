@@ -95,10 +95,7 @@ void writeConfidences(const std::string& pdbPath, const std::vector<size_t>& ord
   // (the chains as written: rf3's batch.asymId holds its model units, a ligand-bonded residue in the ligand's - d58f7b9)
   const int* asym = M.i(M.has("batch.outputAsymId") ? "batch.outputAsymId" : "batch.asymId"); const int* res = M.i("batch.residueIndex");
   const float* seq = M.f("batch.seqMask");
-  auto chainId = [](int a) {
-    std::string id; for (a = a - 1; ; a = a / 26 - 1) { id.insert(id.begin(), (char)('A' + a % 26)); if (a < 26) break; }
-    return id;
-  };
+  auto chainId = [](int a) { return chainLabel(a); };   // (the job's own ids: cpp/structure.h, as cuda/af3's)
   std::string j;
   j.reserve((size_t)n * n * 14 + order.size() * 16 + 4096);
   auto fixed2 = [&](float v) { char b[64]; int k = snprintf(b, sizeof b, "%.2f", v); j.append(b, k); };
@@ -215,7 +212,7 @@ void writeConfidences(const std::string& pdbPath, const std::vector<size_t>& ord
 }
 }  // namespace af3out
 
-void setOutputInput(const std::string& dir) { af3out::DATA_DIR = dir; ++af3out::SCORE_ATOMS_GEN; }
+void setOutputInput(const std::string& dir) { af3out::DATA_DIR = dir; ++af3out::SCORE_ATOMS_GEN; loadChainNames(dir); }   // (the job's chain ids, which the output files name chains by: cpp/structure.h)
 std::vector<size_t> writeStructure(const std::string& path, const std::vector<float>& x, const float* bfactors) {
   return af3out::writeStructure(path, x, bfactors);
 }

@@ -11,6 +11,7 @@
 #include "standalone_api.h"
 #include "af2_seed.h"   // (--seed=N for --use-dropout, parsed as cuda/af2 and the featuriser parse it)
 #include "ptm.h"   // (cpp/featurise/ptm.h: AF3's chain-level scores, every port's definition)
+#include "../cpp/structure.h"   // (chainNames: the job's chain ids)
 #include <dirent.h>
 #include <fcntl.h>
 #include <unistd.h>
@@ -20,9 +21,15 @@
 #include <fstream>
 #include <tuple>
 
-// a chain's PDB letter, the page's (shared/af3/structure/pdb.js): upper case, lower case, then digits - 'A' + at most 25
-// wrote a 27th chain on as Z beside the 26th, and every reader merged them (as cuda/af2's pdbChain, 042f1442)
+// a chain's PDB letter: the job's own id (cpp/structure.h chainNames) when every one of them is a single letter - a
+// PDB record holds one character of chain, as cpp's template.pdb rule - else the page's (shared/af3/structure/pdb.js):
+// upper case, lower case, then digits - 'A' + at most 25 wrote a 27th chain on as Z beside the 26th, and every reader
+// merged them (as cuda/af2's pdbChain, 042f1442)
 static inline char pdbChain(int k) {
+  const std::vector<std::string>& names = chainNames();
+  bool own = !names.empty();
+  for (const auto& n : names) own &= n.size() == 1;
+  if (own && k >= 0 && k < (int)names.size()) return names[k][0];
   static const char CHAINS[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
   return CHAINS[k % 62];
 }
@@ -618,7 +625,7 @@ int foldMain(int argc, char** argv) {
       }
       // (a server's --seed is the default for the jobs that ask for dropout; a job's own still needs it)
       if (jobDropout.enabled && jobDropout.seed < 0) jobDropout.seed = dropout.seed;
-      M.loadInput(input);
+      M.loadInput(input); loadChainNames(input);   // (the job's chain ids, which the output files name chains by: cpp/structure.h)
       int code = foldInput(input, jobOut, jobRecycles, jobDropout);
       M.unloadInput();
       TOLERANCE = tol0; SAVE_DISTOGRAM = saveDistogram0; RAW_CONF = raw0; RELAX = relax0;
@@ -633,7 +640,7 @@ int foldMain(int argc, char** argv) {
       usleep(1000);
     }
   }
-  M.loadInput(argv[1]);
+  M.loadInput(argv[1]); loadChainNames(argv[1]);   // (the job's chain ids, which the output files name chains by: cpp/structure.h)
   printf("loaded in %.2f s\n", now() - tStart);
   int rc = foldInput(argv[1], out, recycles, dropout);
   if (memoryReport()) {
