@@ -212,7 +212,7 @@ void writeConfidences(const std::string& pdbPath, const std::vector<size_t>& ord
 }
 }  // namespace af3out
 
-void setOutputInput(const std::string& dir) { af3out::DATA_DIR = dir; ++af3out::SCORE_ATOMS_GEN; loadChainNames(dir); }   // (the job's chain ids, which the output files name chains by: cpp/structure.h)
+void setOutputInput(const std::string& dir) { af3out::DATA_DIR = dir; ++af3out::SCORE_ATOMS_GEN; af3out::loadChainNames(dir); }   // (the job's chain ids, which the output files name chains by: cpp/structure.h)
 std::vector<size_t> writeStructure(const std::string& path, const std::vector<float>& x, const float* bfactors) {
   return af3out::writeStructure(path, x, bfactors);
 }
