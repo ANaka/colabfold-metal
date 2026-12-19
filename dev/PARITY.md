@@ -42,6 +42,21 @@ each job, as `--msa-draw` and `--inputs-window` are in `af3/main.mm` and `ef2/ma
 
 (For the Mac: what was ported, what each check gave, what was left.)
 
+### ESMFold2 `--samples=N` (written on the A100 box, 2026-12-19: NOT BUILT HERE)
+
+colabfold-cuda's `ef2-samples` branch adds `--samples=N` to `cf-ef2` (the cold fold and a served or batched job's
+flags), and colabfold-cpp's `ef2-samples` passes it through the front end. This branch ports it to `ef2/main.mm` the
+same way: sample k is the sampler from `seed + (k << 32)`; the confidence head, which takes the trunk's `z` and frees
+it, gets a fresh `z` from a host copy taken before sample 0's call (so sample 0's call is the one-sample fold's); every
+sample is written as `<stem>_sample<k>` with its two JSONs, and `--out` is the best by pTM (0.8 ipTM + 0.2 pTM for a
+complex). `ef2/gate.py` is CUDA's, with its new `samples` arm.
+
+To check on the Mac:
+- it builds, and `python3 ef2/gate.py` passes - every case at this Mac's baseline (`--samples` defaults to 1, so none
+  moves), and the `samples` arm: sample 0 byte for byte the one-sample fold, `--out` the best sample, sample 1 the
+  same at N = 2 and 3, N = 3 served and batched held to its cold fold;
+- against CUDA: `--samples=3` on 6MRR and 1BRS within the usual band, sample by sample.
+
 ### 1-2. ESMFold2's inference options (M2, 2026-12-17)
 
 All six: `--confidence-arrays`, `--distogram-logits`, `--lm-mask-rate`, `--lm-dropout`, `--msa-max-depth`,
