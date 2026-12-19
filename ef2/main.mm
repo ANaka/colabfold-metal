@@ -4,6 +4,7 @@
 //
 //   cf-ef2 <input dir> --weights=<dir> --esmc-weights=<dir> [--out=fold.pdb] [--seed=N] [--steps=N]
 #include "ef2.h"
+#include "../cpp/structure.h"   // (loadChainNames)
 #include "host.h"
 #include "weights_dir.h"   // --weights=, and its old names rewritten
 #include "standalone_api.h"
@@ -434,7 +435,7 @@ int foldMain(int argc, char** argv) {
       }
       if (badFlag) return 1;               // (the job fails; the server stays up)
       if (jobDefaults && !jobPasses) j.passes = RUN_DEFAULT_PASSES;
-      M.loadInput(input);
+      M.loadInput(input); loadChainNames(input);   // (the job's chain ids, which the output files name chains by: cpp/structure.h)
       int code = foldInput(j);
       M.unloadInput();
       return code;
@@ -448,7 +449,7 @@ int foldMain(int argc, char** argv) {
       usleep(1000);
     }
   }
-  M.loadInput(o.dir);
+  M.loadInput(o.dir); loadChainNames(o.dir);   // (the job's chain ids, which the output files name chains by: cpp/structure.h)
   printf("loaded in %.2f s\n", now() - tStart);
   int rc = foldInput(o);
   if (memoryReport()) printStats();

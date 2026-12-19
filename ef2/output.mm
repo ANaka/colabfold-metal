@@ -1,6 +1,7 @@
 // A fold's files: the page's PDB records with these coordinates, and AlphaFold 3's confidence files beside them
 // (<stem>_confidences.json, <stem>_summary_confidences.json) in cuda/af3's layout, so one reader takes every port's.
 #include "ef2.h"
+#include "../cpp/structure.h"   // (chainLabel: the job's chain ids)
 #include <cmath>
 #include <fstream>
 
@@ -40,10 +41,7 @@ static void appendMatrix2(std::string& j, const float* m, int L) {
 void writeConfidences(const std::string& pdb, int T, const Confidence& conf, const std::vector<float>& contacts) {
   const std::string stem = outStem(pdb);
   std::vector<int> asym(M.hostI("asym_id"), M.hostI("asym_id") + T), res(M.hostI("residue_index"), M.hostI("residue_index") + T);
-  auto chainId = [](int a) {
-    std::string id; for (a = a - 1; ; a = a / 26 - 1) { id.insert(id.begin(), (char)('A' + a % 26)); if (a < 26) break; }
-    return id;
-  };
+  auto chainId = [](int a) { return chainLabel(a); };   // (the job's own ids: cpp/structure.h, as cuda/ef2's)
   bool chains = false; for (int t = 1; t < T; ++t) chains |= asym[t] != asym[0];
   int first = *std::min_element(asym.begin(), asym.end());
   FILE* f = mt::openOut(stem + "_confidences.json");
