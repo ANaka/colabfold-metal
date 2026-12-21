@@ -11,6 +11,7 @@
 #include "walks.inc"        // (af3-any-model's ESMFold2 blobs, as published: cuda/ef2/make_walk.py's, the same bytes)
 #include "small_walk.h"
 #include "inference.h"     // (--lm-mask-rate and the other inference options: colabfold-cuda's header, verbatim)     // (Synthyra's ESMFold2 on ESM-C 600M/300M: the fast walk with their heads, as cuda/ef2's)
+#include "run_policy.h"
 #include <dirent.h>
 #include <fcntl.h>
 #include <sys/stat.h>
@@ -65,7 +66,8 @@ int foldInput(const Opts& given) {
       return 1;
     }
   }
-  if (opts.lmDropout < 0) opts.lmDropout = EF2_FOLD_LM_DROPOUT;
+  opts.lmDropout = opts.resolvedLmDropout(
+      parcae, M.has("meta/lmDropout") ? M.meta("meta/lmDropout") : 0.0, EF2_FOLD_LM_DROPOUT);
   if (msaEncoder && !opts.msaDepth) opts.msaDepth = (int)M.meta("meta/msaMaxDepth");
   // a bundle that states its sampler is sampled with its levels and churn, but not its meta/samplerSteps (the
   // checkpoint's inference_num_steps, model.forward's default): biohub's fold() runs 200, and so does this port
@@ -156,7 +158,9 @@ int foldInput(const Opts& given) {
   float* z = allocT<float>((size_t)T * T * C);
   t0 = now();
   if (o.profile) profileStart();
-  int loops = o.passes > 0 ? o.passes : M.has("meta/loops") ? (int)M.meta("meta/loops") + 1 : 4;
+  const int loops = ef2_policy::resolveTrunkPasses(
+      o.passes, /*oracleCheck=*/false, /*warm=*/false, M.has("meta/loops"),
+      M.has("meta/loops") ? (int)M.meta("meta/loops") : 0, parcae);
   foldingTrunk(T, C, zi, z, loops, lmZ, o.seed, (float)opts.lmDropout);
   EF2_PASS_MSA = nullptr;
   if (lmZ) { release(lmZ); lmZ = nullptr; }
@@ -305,9 +309,10 @@ bool DETACH = false;
 void refuseExact() {
   fprintf(stderr, "Error: --exact: ef2 on Metal has one precision path (half storage, float32 accumulation)\n");
 }
-// --defaults: biohub's own ESMFold2Processor.fold (esm 3.5.0) - num_loops 20, so 21 trunk passes where --passes is
-// unset; its 200 steps are already the default (ef2.h). cuda/ef2's RUN_DEFAULT_PASSES
-constexpr int RUN_DEFAULT_PASSES = 21;
+// Biohub's ESMFold2Processor.fold (esm 3.5.1): num_loops 20 (21 trunk passes) on released Parcae models;
+// experimental small models (!parcae, 600M/300M) keep meta/loops + 1 (4 passes) and meta/lmDropout (0).
+using ef2_policy::RUN_DEFAULT_PASSES;
+using ef2_policy::resolveTrunkPasses;
 // --passes=N: the trunk's passes (N >= 1: anything else would have been the checkpoint's in silence)
 bool passesFlag(const char* a, int& passes) {
   passes = atoi(a + 9);
@@ -364,7 +369,6 @@ int foldMain(int argc, char** argv) {
   }
   if (foldBundle.empty() || esmcBundle.empty()) { fprintf(stderr, "--weights=<dir> and --esmc-weights=<dir>\n"); return 1; }
   if (lf::isFloat32ExportOrExit(foldBundle)) { fprintf(stderr, "%s is a float32 export: Metal reads af3-any-model's checkpoint\n", foldBundle.c_str()); return 1; }
-  if (defaults && o.passes == 0) o.passes = RUN_DEFAULT_PASSES;
   if (o.profile) setProfiling(true);
   double tStart = now();
   setSource("ef2", PORT_SOURCE);
@@ -388,20 +392,19 @@ int foldMain(int argc, char** argv) {
     // (af3-any-model's int8 form of a blob - <name>.int8.bin.zst, as the AF3 lineage's and as cpp/'s fetcher takes
     // ESMFold2.1 - holds the same records quantised with a scale each, decoded on the device: the same walk)
     if (base.size() > 5 && !base.compare(base.size() - 5, 5, ".int8")) base.resize(base.size() - 5);
-    // (ESMFold2.1's blobs are 2.0's records with a retrained confidence head, so they read through 2.0's walks)
-    const std::vector<std::string>* walk = base == "esmfold2" || base == "esmfold2_1" ? &walk_esmfold2()
-                                         : base == "esmfold2_fast" || base == "esmfold2_1_fast" ? &walk_esmfold2_fast() : nullptr;
-    const bool small = base == "esmfold2_lm600m" || base == "esmfold2_lm300m";
-    if (!walk && !small)
+    // (ESMFold2.1's blobs keep 2.0's records with a retrained confidence head and 2.1's num_loops=20 / samplerSteps=68)
+    if (!is_known_esmfold2_base(base))
       die("%s: no weight walk for %s (esmfold2, esmfold2_fast, esmfold2_1, esmfold2_1_fast, esmfold2_lm600m, esmfold2_lm300m)",
           foldBundle.c_str(), base.c_str());
-    if (small) {
-      std::vector<std::string> lines;
-      try { lines = walk_esmfold2_small(Model::bundleShapes(foldBundle), base == "esmfold2_lm600m"); }
-      catch (const std::exception& e) { die("%s: %s", foldBundle.c_str(), e.what()); }
-      M.loadBundleWalk(foldBundle, lines, asHalf);
-    } else M.loadBundleWalk(foldBundle, *walk, asHalf);
+    const bool small = base == "esmfold2_lm600m" || base == "esmfold2_lm300m";
+    std::vector<std::string> lines;
+    try {
+      lines = walk_esmfold2_for_base(base, small ? Model::bundleShapes(foldBundle)
+                                                 : std::map<std::string, std::vector<long long>>{});
+    } catch (const std::exception& e) { die("%s: %s", foldBundle.c_str(), e.what()); }
+    M.loadBundleWalk(foldBundle, lines, asHalf);
   }
+  o.passes = resolvedDefaultPasses(o.passes, defaults, M.has("f/recycle/decay"), RUN_DEFAULT_PASSES);
   prepareTrunkWeights();
   prepareAtomWeights();
   prepareDiffusionWeights();
@@ -436,7 +439,7 @@ int foldMain(int argc, char** argv) {
         }
       }
       if (badFlag) return 1;               // (the job fails; the server stays up)
-      if (jobDefaults && !jobPasses) j.passes = RUN_DEFAULT_PASSES;
+      if (jobDefaults && !jobPasses) j.passes = resolvedDefaultPasses(0, true, M.has("f/recycle/decay"), RUN_DEFAULT_PASSES);
       M.loadInput(input); loadChainNames(input);   // (the job's chain ids, which the output files name chains by: cpp/structure.h)
       int code = foldInput(j);
       M.unloadInput();
