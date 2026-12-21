@@ -109,6 +109,9 @@ kernel void af3_scale_rows_h(LF_ARGS(ScaleRowsHArgs)) {
     uint C4 = a.C >> 2;
     if (t >= a.rows * C4) return;
     float m = a.mask[lf_udiv((uint)t, C4)];
+    // (a row whose mask is 1 and no shift is left as it is - x * 1 - without reading or writing it: most of the MSA's
+    // rows, the outer product's masked projections; cuda's scaleRowsK the same)
+    if (m == 1.f && a.downShift == 0) return;
     const float sx = a.downShift ? ldexp(1.f, -(int)a.downShift) : 1.f;
     ((device half4*)a.x)[t] = half4(float4(((device const half4*)a.x)[t]) * (m * sx));
     if (a.y) ((device half4*)a.y)[t] = half4(float4(((device const half4*)a.y)[t]) * m);
@@ -116,6 +119,7 @@ kernel void af3_scale_rows_h(LF_ARGS(ScaleRowsHArgs)) {
   }
   if (t >= a.rows * a.C) return;
   float m = a.mask[lf_udiv((uint)t, a.C)];
+  if (m == 1.f && a.downShift == 0) return;
   const float sx = a.downShift ? ldexp(1.f, -(int)a.downShift) : 1.f;
   a.x[t] = (half)((float)a.x[t] * (m * sx));
   if (a.y) a.y[t] = (half)((float)a.y[t] * m);

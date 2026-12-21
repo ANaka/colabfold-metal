@@ -123,6 +123,9 @@ void denoise(const Denoiser& d, const float* xNoisy, float t, float* xDenoised);
 // the whole sampler: the final coordinates [A, 3]; onStep(denoised positions on the device, step, steps)
 std::vector<float> sample(const Denoiser& d, const SamplerSettings& s, uint64_t seed, int* stepsRun,
                           const std::function<void(const float*, int, int)>& onStep = nullptr);
+// K samples of one trunk walked together, each the bytes sample() gives its seed (diffusion.mm)
+std::vector<std::vector<float>> sampleMany(const Denoiser& d, const SamplerSettings& s, const std::vector<uint64_t>& seeds,
+                                           int* stepsRun, const std::function<void(const float*, int, int)>& onStep = nullptr);
 
 // ---------------------------------------------------------------- the confidence head (confidence.mm)
 // chainPair [nc][nc] / chainPtm / chainIptm: AlphaFold 3's chain-level scores (cpp/featurise/ptm.h, every port's), the

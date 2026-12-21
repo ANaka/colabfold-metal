@@ -1,5 +1,6 @@
 // af3's shared pieces: a named weight's GEMM, LayerNorm by names, the derived weights.
 #include "af3.h"
+#include <cstring>
 
 static void checkSize(const std::string& w, int in, int out) {
   if (lenW(w) != (size_t)in * out) die("%s has %zu elements, not %d x %d", w.c_str(), lenW(w), in, out);
@@ -44,6 +45,21 @@ void ln(const float* x, half* y, size_t rows, int C, const std::string& scale, c
 void ln(const half* x, half* y, size_t rows, int C, const std::string& scale, const std::string& offset) {
   layerNorm(x, y, rows, C, scale.empty() ? nullptr : W(scale), offset.empty() ? nullptr : Wopt(offset));
 }
+static std::set<std::string> ZERO_WEIGHTS;
+void scanZeroWeights() {
+#if LF_DEAD_SKIP
+  auto endsWith = [](const std::string& s, const char* suf) {
+    size_t n = strlen(suf);
+    return s.size() >= n && s.compare(s.size() - n, n, suf) == 0;
+  };
+  ZERO_WEIGHTS.clear();
+  for (auto& name : M.allZero([&](const std::string& s) {
+         return endsWith(s, ".outputProjection") || endsWith(s, ".outputProjectionBias") || endsWith(s, ".transition2");
+       }))
+    ZERO_WEIGHTS.insert(name);
+#endif
+}
+bool isZeroWeight(const std::string& name) { return ZERO_WEIGHTS.count(name) > 0; }
 void scaleRows(float* x, const float* mask, size_t rows, int C, size_t period, half* outH, const float* resY, const float* resGate) {
   run1d("af3_scale_rows", (C & 3) ? rows * C : rows * (C >> 2), ScaleRowsArgs{x, mask, outH, resY, resGate, 0, rows, (uint)C, (uint)period});
 }

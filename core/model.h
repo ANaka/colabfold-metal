@@ -80,6 +80,9 @@ class Model {
   std::set<std::string> swapMovedT, swapMovedM;     // (what the last swapPrefix moved for want of a `to<k>`: put back by the next)
   // the float32 copies of half tensors made on demand: dropped (a stage that read them is done)
   void dropFloatCopies(const std::string& prefix);
+  // the weights whose names `want` picks and whose every element is exactly zero (a NaN is not zero): read on the host
+  // after one sync, from the float32 tensor where there is one, else the float16 (a retired tensor is never zero)
+  std::vector<std::string> allZero(const std::function<bool(const std::string&)>& want);
   size_t weightBytes() const { return weightHeld; }
   size_t bundleWeightBytes(const std::string& prefix) const;     // the share of it under one prefix
 

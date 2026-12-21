@@ -229,9 +229,11 @@ int foldInput(const Opts& given) {
     };
   }
   if (o.profile) profileStart();
-  std::vector<float> coords = sample(dn, sampler, o.seed, &stepsRun, onStep);
-  std::vector<std::vector<float>> moreCoords;   // (samples 1 ..: the same denoiser, the sampler's seed + (k << 32))
-  for (int k = 1; k < NSAMP; ++k) moreCoords.push_back(sample(dn, sampler, o.seed + ((uint64_t)k << 32), nullptr, nullptr));
+  std::vector<uint64_t> sampleSeeds;            // (samples 1 ..: the same denoiser, the sampler's seed + (k << 32))
+  for (int k = 0; k < NSAMP; ++k) sampleSeeds.push_back(o.seed + ((uint64_t)k << 32));
+  std::vector<std::vector<float>> moreCoords = sampleMany(dn, sampler, sampleSeeds, &stepsRun, onStep);   // (walked together)
+  std::vector<float> coords = std::move(moreCoords[0]);
+  moreCoords.erase(moreCoords.begin());
   if (o.profile) profileReport("sampler", 30);
   mem("sampler");
   freeDenoiser(dn);

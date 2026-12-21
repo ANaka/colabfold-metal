@@ -658,12 +658,19 @@ static void groupedOuterProduct(Trunk& t, const std::string& pre) {
 }
 static void msaBlock(Trunk& t, int k, int msaBlocks) {
   std::string B = "trunk.msaBlocks." + num(k);
+  // The last block's MSA update - its attention and transition - is read by nothing: the stack returns the pair, and
+  // the next pass embeds a fresh MSA. Not computed, except where the outer product comes after the update (OpenDDE,
+  // boltz2: msaUpdateBeforeOuterProduct). The pair norms its attention would have emitted for the pair updates are
+  // taken there instead, by the same LayerNorm kernel. (colabfold-cuda #81)
+  const bool last = k + 1 == msaBlocks;
   if (flag("trunk.dialect.groupedOuterProduct")) {
     // chai-1: z += grouped OPM(m); m += attention(m, z) + transition(m), both off the same m; then the pair track in two
     // parallel stages
     groupedOuterProduct(t, B + ".outerProductMean");
-    if (t.msaBlocked) msaAttentionBlocked(t, B + ".msaAttention1", B + ".msaTransition", "__xhat__", k == 0);
-    else msaAttention(t, B + ".msaAttention1", B + ".msaTransition", "__xhat__", "", false, k == 0);
+    if (!last) {     // (the last block's: parallelPairUpdates takes the pair's xhat itself, the same kernel)
+      if (t.msaBlocked) msaAttentionBlocked(t, B + ".msaAttention1", B + ".msaTransition", "__xhat__", k == 0);
+      else msaAttention(t, B + ".msaAttention1", B + ".msaTransition", "__xhat__", "", false, k == 0);
+    }
     parallelPairUpdates(t.pair, t.masks, t.n, t.C, B, "oit", true);
     parallelPairUpdates(t.pair, t.masks, t.n, t.C, B, "rc", false);
     return;
@@ -674,12 +681,14 @@ static void msaBlock(Trunk& t, int k, int msaBlocks) {
     // emissions as ever)
     if (!updateFirst) outerProductMean(t, B + ".outerProductMean", B + ".msaAttention1.pairNorm",
                                        B + ".triangleMultiplicationOutgoing.leftNormInput", "", k == 0);
-    msaAttentionBlocked(t, B + ".msaAttention1", "", !updateFirst ? B + ".triangleMultiplicationOutgoing.leftNormInput" : "", k == 0);
-    // (the transition a block of rows at a time too - a row's own, so the same arithmetic: whole, its 4x-wide half
-    // intermediate was the fold's peak - Mol-1 at 255 tokens x 7,842 rows 8.01 GB, 3.05 of it msatr.g)
-    for (int r0 = 0; r0 < t.S; r0 += t.msaBlockRows) {
-      const int r = std::min(t.msaBlockRows, t.S - r0);
-      transition(t.msa + (size_t)r0 * t.n * t.Cm, (size_t)r * t.n, t.Cm, B + ".msaTransition", "", "", "msatr.");
+    if (!last || updateFirst) {
+      msaAttentionBlocked(t, B + ".msaAttention1", "", !updateFirst ? B + ".triangleMultiplicationOutgoing.leftNormInput" : "", k == 0);
+      // (the transition a block of rows at a time too - a row's own, so the same arithmetic: whole, its 4x-wide half
+      // intermediate was the fold's peak - Mol-1 at 255 tokens x 7,842 rows 8.01 GB, 3.05 of it msatr.g)
+      for (int r0 = 0; r0 < t.S; r0 += t.msaBlockRows) {
+        const int r = std::min(t.msaBlockRows, t.S - r0);
+        transition(t.msa + (size_t)r0 * t.n * t.Cm, (size_t)r * t.n, t.Cm, B + ".msaTransition", "", "", "msatr.");
+      }
     }
     if (updateFirst) outerProductMean(t, B + ".outerProductMean", B + ".triangleMultiplicationOutgoing.leftNormInput", "", "", k == 0);
     pairUpdates(t.pair, t.masks, t.n, t.C, B,
@@ -689,12 +698,14 @@ static void msaBlock(Trunk& t, int k, int msaBlocks) {
   if (!updateFirst)
     outerProductMean(t, B + ".outerProductMean", B + ".msaAttention1.pairNorm",
                      B + ".triangleMultiplicationOutgoing.leftNormInput", B + ".msaAttention1.actNorm", k == 0);
-  msaAttention(t, B + ".msaAttention1", "", !updateFirst ? B + ".triangleMultiplicationOutgoing.leftNormInput" : "",
-               B + ".msaTransition.inputLayerNorm", !updateFirst || k > 0, k == 0);
-  const std::string nextMsa1 = updateFirst ? B + ".outerProductMean.layerNormInput"
-                                           : ((k + 1 < msaBlocks) ? "trunk.msaBlocks." + num(k + 1) + ".outerProductMean.layerNormInput" : "");
-  const std::string nextMsa2 = (k + 1 < msaBlocks) ? "trunk.msaBlocks." + num(k + 1) + ".msaAttention1.actNorm" : "";
-  transition(t.msa, (size_t)t.S * t.n, t.Cm, B + ".msaTransition", nextMsa1, nextMsa2, "msatr.");
+  if (!last || updateFirst) {
+    msaAttention(t, B + ".msaAttention1", "", !updateFirst ? B + ".triangleMultiplicationOutgoing.leftNormInput" : "",
+                 B + ".msaTransition.inputLayerNorm", !updateFirst || k > 0, k == 0);
+    const std::string nextMsa1 = updateFirst ? B + ".outerProductMean.layerNormInput"
+                                             : ((k + 1 < msaBlocks) ? "trunk.msaBlocks." + num(k + 1) + ".outerProductMean.layerNormInput" : "");
+    const std::string nextMsa2 = (k + 1 < msaBlocks) ? "trunk.msaBlocks." + num(k + 1) + ".msaAttention1.actNorm" : "";
+    transition(t.msa, (size_t)t.S * t.n, t.Cm, B + ".msaTransition", nextMsa1, nextMsa2, "msatr.");
+  }
   if (updateFirst)
     outerProductMean(t, B + ".outerProductMean", B + ".triangleMultiplicationOutgoing.leftNormInput", "",
                      (k + 1 < msaBlocks) ? "trunk.msaBlocks." + num(k + 1) + ".msaAttention1.actNorm" : "", k == 0);

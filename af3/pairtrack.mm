@@ -97,6 +97,8 @@ static half* lnTarget(size_t P, int C, const half* inUse) {
 template <class T>
 static void triangleT(T* pair, const Masks& m, int n, int C, const std::string& pre, bool outgoing, bool divide,
                       const std::string& nextNorm) {
+  // (all zero: it adds nothing - and emits no next norm, which its reader then takes itself)
+  if (isDeadTriangle(pre)) return;
   size_t P = (size_t)n * n;
   int np = round8(n); size_t plane = (size_t)np * np;
   const half* xs = sharedNorm(pair);
@@ -138,6 +140,7 @@ void triangle(half* pair, const Masks& m, int n, int C, const std::string& pre, 
 template <class T>
 static void gridAttentionT(T* pair, const Masks& m, int n, int C, const std::string& pre, bool tr, bool swap,
                            bool untransposed, const std::string& nextNorm) {
+  if (isDeadGridAttention(pre)) return;
   int heads = metaI(pre + ".heads"), D = metaI(pre + ".dimension"), Wd = heads * D;
   size_t P = (size_t)n * n;
   const half* xs = sharedNorm(pair);
@@ -225,6 +228,7 @@ void gridAttention(half* pair, const Masks& m, int n, int C, const std::string& 
 template <class T>
 static void transitionT(T* x, size_t rows, int C, const std::string& pre, const std::string& next1,
                         const std::string& next2, const char* scratchPrefix) {
+  if (isDeadTransition(pre)) return;
   size_t w1 = lenW(pre + ".transition1");
   if (w1 % (2 * (size_t)C)) die("%s.transition1 has %zu elements, not %d x 2I", pre.c_str(), w1, C);
   int I = (int)(w1 / (2 * (size_t)C));
@@ -307,6 +311,7 @@ void transition(half* x, size_t rows, int C, const std::string& pre, const std::
 // activation 6.6e4, past half's 65504 - gemmSwiglu stores it in half, an infinity on the second pass and NaN after.
 // The LN'd input stays half; the product, the gate and the second GEMM are float
 static void transitionF32(float* x, size_t rows, int C, const std::string& pre) {
+  if (isDeadTransition(pre)) return;
   int I = (int)(lenW(pre + ".transition1") / (2 * (size_t)C));
   if (I % 8) die("%s: a hidden width of %d is not a multiple of 8", pre.c_str(), I);
   half* xn = scratch<half>("st32.xn", rows * C);
@@ -392,6 +397,17 @@ static void singleTrackT(float* single, const T* pair, const Masks& m, int n, in
   // chai-1's parallel block: the gate is sigmoid(g + 1) (its gating linear's bias, a constant) and the transition reads
   // the block's INPUT single: s = s0 + attention(s0) + transition(s0)
   const bool parallel = flag("trunk.dialect.parallelPairformer");
+  const std::string nextSn1 = nextB.empty() ? "" : nextB + ".singleAttention.layerNorm";
+  const std::string nextSn2 = (parallel && !nextB.empty()) ? nextB + ".singleTransition.inputLayerNorm" : "";
+  // an attention whose output projection is all zero adds nothing: the transition alone (which skips itself when its
+  // transition2 is all zero). Not in chai-1's parallel block, whose transition reads the norm the attention's dual
+  // LayerNorm makes, unless both are zero (cuda's trunk.cuh singleTrack the same)
+  if (isDeadSingleAttention(B) && (!parallel || isDeadTransition(B + ".singleTransition"))) {
+    if (parallel) return;
+    if (flag("trunk.dialect.singleTransitionF32")) transitionF32(single, n, Cs, B + ".singleTransition");
+    else transition(single, n, Cs, B + ".singleTransition", nextSn1, nextSn2, "st.");
+    return;
+  }
   const size_t np = n <= 128 ? (size_t)((n + 15) & ~15) : (n <= 256 ? (size_t)((n + 31) & ~31) : (size_t)n);
   int heads = metaI(A + ".heads"), d = metaI(A + ".dimension"), Wd = heads * d;
   size_t P = (size_t)n * n;
@@ -455,8 +471,6 @@ static void singleTrackT(float* single, const T* pair, const Masks& m, int n, in
     g.lnOut = txn; g.lnScale = W(tn + "Scale"); g.lnOffset = Wopt(tn + "Offset");
     if (gemm(g)) emit(2, single, tn, txn);
   } else lin(o, A + ".outputProjection", single, np, Wd, Cs, 1.f);
-  const std::string nextSn1 = nextB.empty() ? "" : nextB + ".singleAttention.layerNorm";
-  const std::string nextSn2 = (parallel && !nextB.empty()) ? nextB + ".singleTransition.inputLayerNorm" : "";
   if (flag("trunk.dialect.singleTransitionF32")) transitionF32(single, n, Cs, B + ".singleTransition");
   else transition(single, n, Cs, B + ".singleTransition", nextSn1, nextSn2, "st.");
 }

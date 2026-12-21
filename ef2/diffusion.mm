@@ -546,17 +546,29 @@ static void rigidAlign(std::vector<float>& x, const std::vector<float>& target, 
     for (int i = 0; i < 3; ++i) x[a * 3 + i] = (float)(dd[0] * r[i * 3] + dd[1] * r[i * 3 + 1] + dd[2] * r[i * 3 + 2] + ct[i]);
   }
 }
-// the draws are cuda/ef2's own (a seeded mt19937_64): the same seed, the same sample
-std::vector<float> sample(const Denoiser& d, const SamplerSettings& s, uint64_t seed, int* stepsRun,
-                          const std::function<void(const float*, int, int)>& onStep) {
+// the draws are cuda/ef2's own (a seeded mt19937_64): the same seed, the same sample.
+// K samples of one trunk walked together (cuda/ef2 sampler.cuh's sampleMany): a step's conditioning - which reads the
+// noise level alone - computed once for every sample, then each sample's denoiser body one after another on the queue,
+// and one wait a step for all of them (against a sample's whole walk after another's: the conditioning K times, a wait
+// a sample a step). Each sample's every step is the same kernels on the same numbers as its walk alone, its draws from
+// its own generator in the same order: the same bytes. The bodies share their scratch (they run in turn on the one
+// queue), so the room is the walk alone's and K coordinate buffers - no card is too small for it
+std::vector<std::vector<float>> sampleMany(const Denoiser& d, const SamplerSettings& s, const std::vector<uint64_t>& seeds,
+                                           int* stepsRun, const std::function<void(const float*, int, int)>& onStep) {
   int A = d.A;
-  std::mt19937_64 rng(seed);
-  std::normal_distribution<double> N(0, 1);
+  const int K = (int)seeds.size();
+  if (onStep && K != 1) die("sampleMany: frames are one sample's");
+  // (each walk its own generator and its own distribution: a normal_distribution keeps the second value of a pair)
+  struct Walk { std::mt19937_64 rng; std::normal_distribution<double> N{0, 1}; std::vector<float> x, xd; float *dx = nullptr, *dd = nullptr; };
   std::vector<double> sched = noiseSchedule(s, d.sigma);
   std::vector<float> mask = download(d.atoms.ctx.mask, A);
-  std::vector<float> x(A * 3), xd(A * 3);
-  for (auto& v : x) v = (float)(sched[0] * N(rng));
-  float* dx = allocT<float>((size_t)A * 3); float* dd = allocT<float>((size_t)A * 3);
+  std::vector<Walk> w(K);
+  for (int k = 0; k < K; ++k) {
+    Walk& v = w[k];
+    v.rng.seed(seeds[k]); v.x.resize(A * 3); v.xd.resize(A * 3);
+    for (auto& e : v.x) e = (float)(sched[0] * v.N(v.rng));
+    v.dx = allocT<float>((size_t)A * 3); v.dd = allocT<float>((size_t)A * 3);
+  }
   int steps = (int)sched.size() - 1;
   std::vector<float> hostLevels(std::max(steps, 1) * 4);
   float s2 = d.sigma * d.sigma;
@@ -582,39 +594,51 @@ std::vector<float> sample(const Denoiser& d, const SamplerSettings& s, uint64_t 
   for (int i = 0; i < steps; ++i) {
     int bi = i % batchK;
     double sigma = sched[i], next = sched[i + 1], gamma = s.churn && next > s.gammaMin ? s.gamma0 : 0;
-    double tot = 0, c[3] = {0, 0, 0};
-    for (int a = 0; a < A; ++a) { tot += mask[a]; for (int k = 0; k < 3; ++k) c[k] += mask[a] * x[a * 3 + k]; }
-    for (int k = 0; k < 3; ++k) c[k] /= std::max(tot, 1.0);
-    double q[4]; for (auto& v : q) v = N(rng);
-    double qn = sqrt(q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3]);
-    double qr = q[0] / qn, qi = q[1] / qn, qj = q[2] / qn, qk = q[3] / qn;
-    double R[9] = {1 - 2 * (qj * qj + qk * qk), 2 * (qi * qj - qk * qr), 2 * (qi * qk + qj * qr),
-                   2 * (qi * qj + qk * qr), 1 - 2 * (qi * qi + qk * qk), 2 * (qj * qk - qi * qr),
-                   2 * (qi * qk - qj * qr), 2 * (qj * qk + qi * qr), 1 - 2 * (qi * qi + qj * qj)};
-    double sh[3] = {N(rng), N(rng), N(rng)};
-    for (int a = 0; a < A; ++a) {
-      double p[3] = {x[a * 3] - c[0], x[a * 3 + 1] - c[1], x[a * 3 + 2] - c[2]};
-      for (int k = 0; k < 3; ++k) x[a * 3 + k] = (float)(p[0] * R[0 * 3 + k] + p[1] * R[1 * 3 + k] + p[2] * R[2 * 3 + k] + sh[k]);
-    }
     double t = sigma * (1 + gamma);
-    double eps = s.noiseScale * sqrt(std::max(t * t - sigma * sigma, 0.0));
-    for (auto& v : x) v += (float)(eps * N(rng));
-    upload(dx, x.data(), (size_t)A * 12);
-    if (bi == 0) {
-      int k = std::min(batchK, steps - i);
-      conditioningSteps(d, levels + i * 4, k, bSingle, bG, bSTok);
+    for (int k = 0; k < K; ++k) {
+      Walk& v = w[k]; std::vector<float>& x = v.x;
+      double tot = 0, c[3] = {0, 0, 0};
+      for (int a = 0; a < A; ++a) { tot += mask[a]; for (int e = 0; e < 3; ++e) c[e] += mask[a] * x[a * 3 + e]; }
+      for (int e = 0; e < 3; ++e) c[e] /= std::max(tot, 1.0);
+      double q[4]; for (auto& e : q) e = v.N(v.rng);
+      double qn = sqrt(q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3]);
+      double qr = q[0] / qn, qi = q[1] / qn, qj = q[2] / qn, qk = q[3] / qn;
+      double R[9] = {1 - 2 * (qj * qj + qk * qk), 2 * (qi * qj - qk * qr), 2 * (qi * qk + qj * qr),
+                     2 * (qi * qj + qk * qr), 1 - 2 * (qi * qi + qk * qk), 2 * (qj * qk - qi * qr),
+                     2 * (qi * qk - qj * qr), 2 * (qj * qk + qi * qr), 1 - 2 * (qi * qi + qj * qj)};
+      double sh[3] = {v.N(v.rng), v.N(v.rng), v.N(v.rng)};
+      for (int a = 0; a < A; ++a) {
+        double p[3] = {x[a * 3] - c[0], x[a * 3 + 1] - c[1], x[a * 3 + 2] - c[2]};
+        for (int e = 0; e < 3; ++e) x[a * 3 + e] = (float)(p[0] * R[0 * 3 + e] + p[1] * R[1 * 3 + e] + p[2] * R[2 * 3 + e] + sh[e]);
+      }
+      double eps = s.noiseScale * sqrt(std::max(t * t - sigma * sigma, 0.0));
+      for (auto& e : x) e += (float)(eps * v.N(v.rng));
+      upload(v.dx, x.data(), (size_t)A * 12);
+      if (k == 0 && bi == 0) {      // (once for every sample: it reads the levels alone)
+        int kk = std::min(batchK, steps - i);
+        conditioningSteps(d, levels + i * 4, kk, bSingle, bG, bSTok);
+      }
+      denoiseStep(d, v.dx, v.dd, levels + i * 4,
+                  bG + (size_t)bi * d.T * d.entries * d.Ct,
+                  bSTok + (size_t)bi * d.T * d.Ct);
+      if (onStep) onStep(v.dd, i + 1, steps);
     }
-    denoiseStep(d, dx, dd, levels + i * 4,
-                bG + (size_t)bi * d.T * d.entries * d.Ct,
-                bSTok + (size_t)bi * d.T * d.Ct);
-    if (onStep) onStep(dd, i + 1, steps);
-    download(xd.data(), dd, (size_t)A * 12);
-    rigidAlign(x, xd, mask, A);
     // (Euler's x + f (x - d) is the exponential step's r^S x + (1 - r^S) d at f = r^S - 1)
     double f = s.exponential ? pow(next / t, s.stepScale) - 1 : s.stepScale * (next - t) / t;
-    for (int k = 0; k < A * 3; ++k) x[k] = (float)(x[k] + f * (x[k] - xd[k]));
+    for (int k = 0; k < K; ++k) {     // (the first download waits for every body; the rest find the queue idle)
+      Walk& v = w[k];
+      download(v.xd.data(), v.dd, (size_t)A * 12);
+      rigidAlign(v.x, v.xd, mask, A);
+      for (int e = 0; e < A * 3; ++e) v.x[e] = (float)(v.x[e] + f * (v.x[e] - v.xd[e]));
+    }
   }
-  release(dx); release(dd);
+  for (auto& v : w) { release(v.dx); release(v.dd); }
   if (stepsRun) *stepsRun = steps;
-  return x;
+  std::vector<std::vector<float>> out;
+  for (auto& v : w) out.push_back(std::move(v.x));
+  return out;
+}
+std::vector<float> sample(const Denoiser& d, const SamplerSettings& s, uint64_t seed, int* stepsRun,
+                          const std::function<void(const float*, int, int)>& onStep) {
+  return std::move(sampleMany(d, s, {seed}, stepsRun, onStep)[0]);
 }
