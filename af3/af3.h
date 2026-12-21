@@ -9,6 +9,7 @@
 #include "model.h"
 #include <cctype>
 #include <functional>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -23,6 +24,25 @@ inline size_t lenW(const std::string& k) { return M.len(k); }
 inline bool flag(const std::string& k) { return M.meta(k, 0) != 0; }
 inline int metaI(const std::string& k) { return (int)M.meta(k); }
 inline std::string num(long long k) { return std::to_string(k); }
+
+// ---------------------------------------------------------------- dead modules (ops.mm)
+// a residual branch whose output projection (and the grid attention's bias) or transition2 is all zero adds exactly
+// zero, and is not run - Mol-1's single-track modules and most of its confidence head, the confidence heads' pair
+// attentions and one block's triangles in Protenix-2 and OpenDDE (cuda/af3 common.cuh, DEAD MODULES; Milot Mirdita's
+// 53ceba95). Scanned once, after the weights load: a process holds one bundle, and an input directory cannot carry
+// weights (Model::loadInput refuses a name twice). Exactly zero, not small: a weight of 1e-30 still moves a sum.
+// Control build: -DLF_DEAD_SKIP=0 runs every module.
+#ifndef LF_DEAD_SKIP
+#define LF_DEAD_SKIP 1
+#endif
+void scanZeroWeights();
+bool isZeroWeight(const std::string& name);
+inline bool isDeadTriangle(const std::string& pre) { return isZeroWeight(pre + ".outputProjection"); }
+inline bool isDeadGridAttention(const std::string& pre) {
+  return isZeroWeight(pre + ".outputProjection") && (!hasW(pre + ".outputProjectionBias") || isZeroWeight(pre + ".outputProjectionBias"));
+}
+inline bool isDeadTransition(const std::string& pre) { return isZeroWeight(pre + ".transition2"); }
+inline bool isDeadSingleAttention(const std::string& B) { return isZeroWeight(B + ".singleAttention.outputProjection"); }
 
 // ---------------------------------------------------------------- operations (ops.mm)
 // Y = alpha X W (+ beta Y) (+ bias) for a named weight [in][out], its size checked; operands multiplied in half

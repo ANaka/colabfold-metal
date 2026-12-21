@@ -125,6 +125,19 @@ const int* Model::i(const std::string& name) {
   if (!x.i32) die("%s is not an integer tensor", name.c_str());
   return x.i32;
 }
+std::vector<std::string> Model::allZero(const std::function<bool(const std::string&)>& want) {
+  std::vector<std::string> zero;
+  bool synced = false;
+  for (auto& [name, x] : t) {
+    if (!x.n || retired.count(name) || (!x.f32 && !x.f16) || !want(name)) continue;
+    if (!synced) { sync(); synced = true; }       // (the weights are decoded on the device)
+    bool z = true;
+    if (x.f32) { const float* p = (const float*)host(x.f32); for (size_t k = 0; k < x.n && z; ++k) z = p[k] == 0.f; }
+    else { const uint16_t* p = (const uint16_t*)host(x.f16); for (size_t k = 0; k < x.n && z; ++k) z = (p[k] & 0x7fff) == 0; }
+    if (z) zero.push_back(name);
+  }
+  return zero;
+}
 const float* Model::hostF(const std::string& name) { const float* p = f(name); sync(); return (const float*)host(p); }
 const int* Model::hostI(const std::string& name) { const int* p = i(name); sync(); return (const int*)host(p); }
 size_t Model::bundleWeightBytes(const std::string& prefix) const {

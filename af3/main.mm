@@ -521,6 +521,7 @@ int foldMain(int argc, char** argv) {
   }
   if (!esmBundle.empty()) M.loadBlobResident(esmBundle, "e", "esm2/blocks/");   // (its matrices resident as int8 codes)
   ADA_RAW = flag("trunk.dialect.chaiAtomStack");      // (chai-1's adaptive LayerNorm: its folded weights are built now)
+  scanZeroWeights();     // (before prepareWeights retires what it folds: af3.h, dead modules)
   prepareWeights();
   // the trunk's and the confidence head's families of scratch (core.h shareScratch): the MSA stack's attention and outer
   // product are dead while the pair track runs, and the distogram's after it; the template stack and the confidence
