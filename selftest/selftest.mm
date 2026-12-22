@@ -756,6 +756,7 @@ int main() {
     for (int i = 0; i < n; ++i) {
       half* p = qkvg.data() + i * 4 * D;
       const float sign = i < n / 2 ? 1.f : -1.f;
+      for (int d = 0; d < 32; ++d) p[D + d] = sign * 0.25f;
       for (int d = 32; d < D; ++d) { p[d] = 1; p[D + d] = sign * 0.5f; }
       for (int d = 0; d < D; ++d) p[2 * D + d] = sign;
     }
@@ -766,7 +767,18 @@ int main() {
     auto h = download(dout, n * D);
     std::vector<double> ref(n * D, 0.5 * tanh(8.0 * A.scale));
     report("D 48 last 16 channels, no bias", relRms(ref, std::vector<float>(h.begin(), h.end())), 5e-3);
-    release(dq); release(dout);
+
+    // Query bias makes the first 32 channels contribute +4 and the last
+    // 16 contribute -6 for the positive keys. Check both partial products.
+    std::vector<float> qb(D, 0.5f);
+    for (int d = 32; d < D; ++d) qb[d] = -1.75f;
+    auto db = uploadNew(qb.data(), qb.size());
+    A.qBias = db;
+    attention(A);
+    h = download(dout, n * D);
+    std::fill(ref.begin(), ref.end(), 0.5 * tanh(-2.0 * A.scale));
+    report("D 48 both parts of Q.K with query bias", relRms(ref, std::vector<float>(h.begin(), h.end())), 5e-3);
+    release(db); release(dq); release(dout);
   }
 
   printf("LayerNorm\n");

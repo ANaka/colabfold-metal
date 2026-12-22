@@ -1653,10 +1653,14 @@ METAL_FUNC void lf_attn3_body(constant AttnArgs& a, MQ mQ, int b, int h, int qa,
   tensor<device half, E2, tensor_inline> tV((device half*)base + 2 * W, E2(D, n), array<int32_t, 2>{1, ps});
   tensor<device half, E2, tensor_inline> tB((device half*)(a.bias ? a.bias + (long)h * n * a.biasStride : a.qkvg),
                                             E2(NT ? a.biasStride : n, n), array<int32_t, 2>{1, (int32_t)a.biasStride});
-  // A cooperative Q with a 48-wide reduction gives incorrect scores on M5 Max.
-  // Use a full 64-wide reduction there. The device tensors still have D columns,
-  // so the tensor loads zero-fill the tail. Keep the Q bias out of that tail too.
-  constexpr auto dS = matmul2d_descriptor(QS, KT, D == 48 ? 64 : D, false, true, false);
+  // On M5 Max a cooperative 48-wide QK product misses the last 16 channels.
+  // Biased queries use 32 + 16 in order, so bias is added to real channels only.
+  // Plain queries retain a zero-filled 64-wide reduction.
+  constexpr bool splitQ = D == 48 && QBIAS;
+  constexpr int QK = D == 48 ? (splitQ ? 32 : 64) : D;
+  constexpr auto dS = matmul2d_descriptor(QS, KT, QK, false, true, false);
+  constexpr auto dT = matmul2d_descriptor(QS, KT, 16, false, true, false, matmul2d_descriptor::mode::multiply_accumulate);
+  matmul2d<dT, execution_simdgroup> opT;
   constexpr auto dO = matmul2d_descriptor(QS, D, KT, false, false, false, matmul2d_descriptor::mode::multiply_accumulate);
   matmul2d<dS, execution_simdgroup> opS;
   matmul2d<dO, execution_simdgroup> opO;
@@ -1678,18 +1682,31 @@ METAL_FUNC void lf_attn3_body(constant AttnArgs& a, MQ mQ, int b, int h, int qa,
   // the simdgroup's queries held as the first product's left input, loaded once rather than every key tile (1-2%)
   auto Q = opS.template get_left_input_cooperative_tensor<half, half, float>();
   Q.load(mQ);
+  auto QT = opT.template get_left_input_cooperative_tensor<half, half, float>();
   if constexpr (QBIAS) {
     device const float* qb = a.qBias + h * D;
     _Pragma("clang loop unroll(full)")
     for (uint16_t e = 0; e < Q.get_capacity(); ++e)
       if (Q.is_valid_element(e)) {
         const int d = Q.get_multidimensional_index(e)[0];
-        if (d < D) Q[e] = (half)((float)Q[e] + qb[d]);
+        Q[e] = (half)((float)Q[e] + qb[d]);
       }
+    if constexpr (splitQ) {
+      tensor<device half, E2, tensor_inline> tQ((device half*)base, E2(D, n), array<int32_t, 2>{1, ps});
+      QT.load(tQ.slice(32, qa));
+      _Pragma("clang loop unroll(full)")
+      for (uint16_t e = 0; e < QT.get_capacity(); ++e)
+        if (QT.is_valid_element(e))
+          QT[e] = (half)((float)QT[e] + qb[32 + QT.get_multidimensional_index(e)[0]]);
+    }
   }
   for (int k0 = 0; k0 < n; k0 += KT) {
     auto mK = tK.slice(0, k0); auto mV = tV.slice(0, k0);
     opS.run(Q, mK, S);
+    if constexpr (splitQ) {
+      auto mT = tK.slice(32, k0);
+      opT.run(QT, mT, S);
+    }
     if constexpr (NT) {
       auto mb = tB.slice(k0, qa); Bh.load(mb);
       _Pragma("clang loop unroll(full)")
