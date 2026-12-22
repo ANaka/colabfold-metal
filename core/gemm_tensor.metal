@@ -1638,7 +1638,7 @@ kernel void lf_gemm_tensor_dual(constant GemmArgs& g [[buffer(0)]], uint3 grp [[
 // the logits' layout, the row maximum and sum (and the rescale) kept in the logits' row-reduction tensors and mapped
 // onto the logits' and the output's elements by their iterators, and P handed to the second product as a cooperative
 // left input. (Compatibilities probed on the M5: the half logits as P.V's left input; logits -> rows; output -> the
-// logits' rows.) A q bias stages the simdgroup's Q + bias once, in half, in threadgroup memory (QBIAS instances).
+// logits' rows.) QBIAS adds the query bias once to the cooperative Q tensor, rounding the sum to half.
 // NT: the bias is present and padded with -inf past n to a whole key tile (AttnArgs pad bit 1, the host's promise),
 // and no mask: the key tile's logits are S qs + B with no per-element branch - the tail's padding keys come out -inf
 // from the bias alone. The branch (tail || mask) in the element loop cost the tile 12% even where it never fires
@@ -1653,7 +1653,10 @@ METAL_FUNC void lf_attn3_body(constant AttnArgs& a, MQ mQ, int b, int h, int qa,
   tensor<device half, E2, tensor_inline> tV((device half*)base + 2 * W, E2(D, n), array<int32_t, 2>{1, ps});
   tensor<device half, E2, tensor_inline> tB((device half*)(a.bias ? a.bias + (long)h * n * a.biasStride : a.qkvg),
                                             E2(NT ? a.biasStride : n, n), array<int32_t, 2>{1, (int32_t)a.biasStride});
-  constexpr auto dS = matmul2d_descriptor(QS, KT, D, false, true, false);
+  // A cooperative Q with a 48-wide reduction gives incorrect scores on M5 Max.
+  // Use a full 64-wide reduction there. The device tensors still have D columns,
+  // so the tensor loads zero-fill the tail. Keep the Q bias out of that tail too.
+  constexpr auto dS = matmul2d_descriptor(QS, KT, D == 48 ? 64 : D, false, true, false);
   constexpr auto dO = matmul2d_descriptor(QS, D, KT, false, false, false, matmul2d_descriptor::mode::multiply_accumulate);
   matmul2d<dS, execution_simdgroup> opS;
   matmul2d<dO, execution_simdgroup> opO;
@@ -1679,7 +1682,10 @@ METAL_FUNC void lf_attn3_body(constant AttnArgs& a, MQ mQ, int b, int h, int qa,
     device const float* qb = a.qBias + h * D;
     _Pragma("clang loop unroll(full)")
     for (uint16_t e = 0; e < Q.get_capacity(); ++e)
-      if (Q.is_valid_element(e)) Q[e] = (half)((float)Q[e] + qb[Q.get_multidimensional_index(e)[0]]);
+      if (Q.is_valid_element(e)) {
+        const int d = Q.get_multidimensional_index(e)[0];
+        if (d < D) Q[e] = (half)((float)Q[e] + qb[d]);
+      }
   }
   for (int k0 = 0; k0 < n; k0 += KT) {
     auto mK = tK.slice(0, k0); auto mV = tV.slice(0, k0);
