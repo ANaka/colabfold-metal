@@ -479,9 +479,15 @@ float* buildTargetFeat() {
                             hasW(S + "dnResType") ? W(S + "dnResType") : nullptr, hasW(S + "dnMsaProfile") ? W(S + "dnMsaProfile") : nullptr,
                             (uint)tokens, (uint)C});
   } else {
-    tf = scratch<float>("targetFeat", (size_t)tokens * 447);
-    run1d("af3_target_feat", (size_t)tokens * 447,
-          TargetFeatArgs{M.i("batch.aatype"), M.f("batch.profile"), M.f("batch.deletionMean"), e.tokenAct, tf, (uint)tokens, 0});
+    // (the width the trunk's projections were read at: 447, or 449 with the DNA unknown's rows joined on)
+    const bool dn = flag("trunk.dialect.targetDnClass");
+    const int F = 447 + (dn ? 2 : 0);
+    if ((int)metaI("trunk.embedder.targetFeatWidth") != F) die("target_feat is %d columns and the trunk reads %d", F, (int)metaI("trunk.embedder.targetFeatWidth"));
+    if (dn && !M.has("batch.isDna")) die("a 449-wide target_feat reads batch.isDna, which this input does not carry");
+    tf = scratch<float>("targetFeat", (size_t)tokens * F);
+    run1d("af3_target_feat", (size_t)tokens * F,
+          TargetFeatArgs{M.i("batch.aatype"), M.f("batch.profile"), M.f("batch.deletionMean"), e.tokenAct,
+                         dn ? M.i("batch.isDna") : nullptr, tf, (uint)tokens, 0});
   }
   releaseScratch({"targetFeat.encoder.", "targetFeat.reference.", "ab.", "enc."});
   return tf;

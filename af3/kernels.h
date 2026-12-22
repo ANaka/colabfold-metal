@@ -106,7 +106,8 @@ struct AggregateArgs { CP(float) projected; CP(int) idx; CP(float) gmask; CP(flo
                        CP(float) scale; CP(float) shift; DP(half) xOut; CP(float) fScale; CP(float) fShift; DP(half) fOut;
                        u64 rows, q1; uint tokens, dense, Cp, ld; float eps; uint raw; };
 // target_feat: [aatype one-hot 31 | profile 31 | deletion mean | atom features 384]
-struct TargetFeatArgs { CP(int) aatype; CP(float) profile; CP(float) delMean; CP(float) atom; DP(float) out; uint tokens, pad; };
+// (isDna null: the 447; set: the 449 of targetDnClass, a DNA token's unknown entries moved to columns 447 and 448)
+struct TargetFeatArgs { CP(int) aatype; CP(float) profile; CP(float) delMean; CP(float) atom; CP(int) isDna; DP(float) out; uint tokens, pad; };
 // boltz2's: the atom columns plus six bias-free projections
 struct TargetFeatSumArgs { DP(float) tf; CP(int) aatype; CP(float) profile; CP(float) delMean; CP(int) isDna; CP(int) isRna; CP(int) isLigand;
                            CP(int) isModified; CP(float) wRes; CP(float) wProf; CP(float) wMol; CP(float) wMethod; CP(float) wMod;
@@ -116,7 +117,8 @@ struct TargetFeatSumArgs { DP(float) tf; CP(int) aatype; CP(float) profile; CP(f
 // rows [p0, p0 + rows) of [trunk pair (Czt) | the relative one-hot (139)]
 struct PairFeatArgs { CP(float) trunkPair; RelIdx r; DP(float) out; u64 p0, rows; uint n, Czt; };
 // out[r] = [a[r] | b[r]] with zero columns at p0 and p1 (-1: none)
-struct ConcatPadArgs { CP(float) a; CP(float) b; DP(float) out; uint rows, wa, wb; int p0, p1; uint pad; };
+// (tail: b's last `tail` columns fill p0 and p1 rather than zeros, and take no place of their own)
+struct ConcatPadArgs { CP(float) a; CP(float) b; DP(float) out; uint rows, wa, wb; int p0, p1; uint tail; };
 struct FourierArgs { CP(float) w; CP(float) b; DP(float) out; uint n, K; float levels[32]; };
 struct SingleBatchInitArgs { CP(float) base; CP(float) projs; DP(float) out; uint K, n, Cs, pad; };
 // the transformer conditioning's per-row norms + cast: cn = LN0(cond), ch = half(cond), padded rows [n, pn) zeroed

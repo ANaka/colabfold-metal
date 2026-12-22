@@ -118,14 +118,16 @@ static void prepareConditioning(const float* trunkSingle, const float* trunkPair
     ln(D.pairCond, D.pairCond, pairs, Cz, P + ".pairCondFinalNormScale", P + ".pairCondFinalNormOffset");
   }
   // [trunk single | target_feat]; the openfold3 lineage pads two always-zero columns (unknown DNA, after the restype
-  // and profile blocks) - free before a linear, not before this LayerNorm
-  bool pad = flag("trunk.dialect.padSingleCondUnknownDna");
-  int sw = Cst + F + (pad ? 2 : 0);
+  // and profile blocks) - free before a linear, not before this LayerNorm. Under targetDnClass target_feat carries those
+  // two itself, at its end (columns 447, 448), and they fill the pads
+  bool pad = flag("trunk.dialect.padSingleCondUnknownDna"), dn = flag("trunk.dialect.targetDnClass");
+  if (dn && (!pad || F != 449)) die("single conditioning: a DNA-unknown target_feat is 449 wide into two padded columns, not %d%s", F, pad ? "" : " unpadded");
+  int sw = Cst + F + (pad && !dn ? 2 : 0);
   if (lenW(P + ".singleCondInitialNormScale") != (size_t)sw) die("single conditioning: the LayerNorm is %zu wide, the features %d",
                                                                   lenW(P + ".singleCondInitialNormScale"), sw);
   float* f1 = scratch<float>("dc.f1", (size_t)n * sw);
   run1d("af3_concat_pad", (size_t)n * sw, ConcatPadArgs{trunkSingle, targetFeat, f1, (uint)n, (uint)Cst, (uint)F,
-                                                        pad ? Cst + 31 : -1, pad ? Cst + 63 : -1, 0});
+                                                        pad ? Cst + 31 : -1, pad ? Cst + 63 : -1, (uint)(dn ? 2 : 0)});
   half* f1n = scratch<half>("dc.f1n", (size_t)n * sw);
   ln(f1, f1n, n, sw, P + ".singleCondInitialNormScale", P + ".singleCondInitialNormOffset");
   D.singleBase = scratch<float>("dc.singleBase", (size_t)n * Cs);

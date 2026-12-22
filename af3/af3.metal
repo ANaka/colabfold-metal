@@ -1409,16 +1409,22 @@ kernel void af3_aggregate(constant AggregateArgs& a [[buffer(0)]], uint3 tg [[th
     a.out[token * a.Cp + c] = res;
   }
 }
+// [aatype one-hot 31 | profile 31 | deletion mean | atom 384], 447 columns - and under targetDnClass (Protenix-2, Mol-1,
+// OpenDDE) 449: a DNA token's unknown (class 30) restype and profile entries MOVE to columns 447 and 448, which the walk's
+// joined DN rows read (cpp af3_weights.h withDnRows; colabfold-cuda's atom.cuh targetFeatK)
 kernel void af3_target_feat(LF_ARGS(TargetFeatArgs)) {
-  const uint width = 31 * 2 + 1 + 384;
+  const uint width = 31 * 2 + 1 + 384 + (a.isDna ? 2 : 0);
   ulong t = LF_INDEX;
   if (t >= (ulong)a.tokens * width) return;
   uint token = lf_udiv((uint)t, width), c = (uint)t - token * width;
+  const bool dna = a.isDna && a.isDna[token] != 0;
   float v;
-  if (c < 31) v = a.aatype[token] == (int)c ? 1.f : 0.f;
-  else if (c < 62) v = a.profile[token * 31 + (c - 31)];
+  if (c < 31) v = a.aatype[token] == (int)c && !(dna && c == 30) ? 1.f : 0.f;
+  else if (c < 62) v = dna && c == 61 ? 0.f : a.profile[token * 31 + (c - 31)];
   else if (c == 62) v = a.delMean[token];
-  else v = a.atom[(ulong)token * 384 + (c - 63)];
+  else if (c < 447) v = a.atom[(ulong)token * 384 + (c - 63)];
+  else if (c == 447) v = dna && a.aatype[token] == 30 ? 1.f : 0.f;
+  else v = dna ? a.profile[token * 31 + 30] : 0.f;
   a.out[t] = v;
 }
 kernel void af3_target_feat_sum(LF_ARGS(TargetFeatSumArgs)) {
@@ -1458,11 +1464,11 @@ kernel void af3_pair_features(LF_ARGS(PairFeatArgs)) {
   a.out[t] = (k == c0 || k == c1 || k == c3 || (k == c2 && sameEntity)) ? 1.f : 0.f;
 }
 kernel void af3_concat_pad(LF_ARGS(ConcatPadArgs)) {
-  uint w = a.wa + a.wb + (a.p0 >= 0) + (a.p1 >= 0);
+  uint w = a.wa + a.wb + (a.p0 >= 0) + (a.p1 >= 0) - a.tail;
   ulong t = LF_INDEX;
   if (t >= (ulong)a.rows * w) return;
   uint r = lf_udiv((uint)t, w); int c = (int)((uint)t - r * w);
-  if (c == a.p0 || c == a.p1) { a.out[t] = 0.f; return; }
+  if (c == a.p0 || c == a.p1) { a.out[t] = a.tail ? a.b[(ulong)r * a.wb + a.wb - a.tail + (c == a.p1 ? 1 : 0)] : 0.f; return; }
   int src = c - (a.p0 >= 0 && c > a.p0) - (a.p1 >= 0 && c > a.p1);
   a.out[t] = src < (int)a.wa ? a.a[(ulong)r * a.wa + src] : a.b[(ulong)r * a.wb + (src - a.wa)];
 }
