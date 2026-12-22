@@ -91,7 +91,8 @@ structure module reads them), ESMFold2 `<stem>_single_inputs.npy` (its trunk upd
 
 `cf-ef2` takes colabfold-cuda's ESMFold2 inference options (its `ef2/README.md`, "Inference options"; `--help` lists
 them): `--lm-mask-rate=P` masks ESM-C's input residues once from the seed, `--lm-dropout=P` sets the dropout of the language model's
-pair (0.3, as biohub's `fold()`: each pass on the released 6B models, once a fold on the experimental ones), and on `--model=ef2`/`ef2.1` `--msa-max-depth=N` and
+pair (0.3 on the released 6B models, each pass, as biohub's `fold()`; 0 on the experimental ones, as Synthyra's FastPLMs
+folds them - a value there is one mask a fold), and on `--model=ef2`/`ef2.1` `--msa-max-depth=N` and
 `--msa-column-mask-rate=P` override the alignment draw's depth and column mask. The draws are CUDA's from the same seed -
 the alignment's row order too, which `std::shuffle` gave differently on a Mac until this port took libstdc++'s
 (`ef2/shuffle.h`, held to g++'s by `ef2/check_shuffle.sh`). `--distogram-logits` writes `<stem>_distogram_logits.npy`

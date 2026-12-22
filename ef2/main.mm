@@ -66,6 +66,14 @@ int foldInput(const Opts& given) {
       return 1;
     }
   }
+  // an alignment handed to a model that reads none - the experimental tier (ef2-fast-600m/300m): no MSA encoder and its
+  // profile and deletion features off (meta/msaFeatures 0) - is refused, not dropped (cuda/ef2's ef2.cu, the same
+  // sentence). The featuriser refuses it when --weights names the checkpoint; this is the export made without
+  if (!msaEncoder && M.has("meta/msaFeatures") && M.meta("meta/msaFeatures") == 0 && M.meta("meta/msa_depth", 1) > 1) {
+    fprintf(stderr, "this model folds from the sequence alone (it reads no alignment), and the input carries %d alignment rows\n",
+            (int)M.meta("meta/msa_depth"));
+    return 1;
+  }
   opts.lmDropout = opts.resolvedLmDropout(
       parcae, M.has("meta/lmDropout") ? M.meta("meta/lmDropout") : 0.0, EF2_FOLD_LM_DROPOUT);
   if (msaEncoder && !opts.msaDepth) opts.msaDepth = (int)M.meta("meta/msaMaxDepth");
@@ -133,8 +141,9 @@ int foldInput(const Opts& given) {
   mem("language model");
   // z_init and the trunk
   float* zi = allocT<float>((size_t)T * T * C);
-  // the experimental models' language-model dropout (cuda/ef2's zInitLmDropout): biohub's fold() sets lm_dropout 0.3
-  // on this tier too, and EsmFold2ExperimentalModel drops out lm_z ONCE before adding it to z_init - one mask a fold,
+  // the experimental models' language-model dropout (cuda/ef2's zInitLmDropout), when --lm-dropout asks for one: their
+  // stock is 0 (Synthyra's ESMFold2-600/-300 config: lm_dropout 0.0, force_lm_dropout_during_inference false; FastPLMs'
+  // fold() takes none). EsmFold2ExperimentalModel drops out lm_z ONCE before adding it to z_init - one mask a fold,
   // the same draw as CUDA's (stream "LZ", indexed by the element's place in the pair). The released models' recycle
   // drops out its own injection each pass (foldingTrunk)
   if (!parcae && opts.lmDropout > 0) {

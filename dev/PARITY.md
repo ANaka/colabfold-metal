@@ -50,6 +50,11 @@ model), and `EsmFold2ExperimentalModel` drops out `lm_z` once before adding it t
 one `ef2_dropout` over `lmZ` before `zInit`, stream `0x4c5a` from the fold's seed - CUDA's draw, element for element.
 The released models are unchanged.
 
+Superseded (colabfold-cuda #84, this repository's #31): those checkpoints are Synthyra's (ESMFold2-600/-300), not
+biohub's, and their own pipeline does not drop out - config `lm_dropout` 0.0 with `force_lm_dropout_during_inference`
+false, and FastPLMs' `fold()` takes no `lm_dropout` (`modeling_esmfold2_experimental.py`'s forward reads 0 at eval). The
+default there is 0 now; `--lm-dropout=P` still gives the one-mask-a-fold draw above.
+
 To check on the Mac:
 - it builds; `./cf-ef2 ... --lm-dropout=0` on 6MRR gives this Mac's previous fold byte for byte;
 - `python3 ef2/gate.py`: the default model's fold cases MOVE (on the A100: 5CAJ 2.046 -> 1.782 A, 6MRR 1.674 -> 1.683,
