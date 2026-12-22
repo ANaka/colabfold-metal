@@ -50,7 +50,12 @@ static int attnBench(int argc, char** argv) {
         if (k == 0) first = o;
         double num = 0, den = 0;
         for (size_t i = 0; i < o.size(); ++i) { double d = (double)o[i] - (double)first[i]; num += d * d; den += (double)first[i] * first[i]; }
-        if (sqrt(num / std::max(den, 1e-30)) > 1e-2) printf("  arm %d: WRONG (relRMS %.2e against the first)\n", arms[k], sqrt(num / den));
+        // A NaN in either output makes an ordered threshold comparison false, even on the first arm.
+        const double rel = sqrt(num / std::max(den, 1e-30));
+        if (!std::isfinite(rel) || rel > 1e-2) {
+          fprintf(stderr, "  arm %d: WRONG (relRMS %.2e against the first)\n", arms[k], rel);
+          return 1;
+        }
       }
       double t0 = now();
       for (int r = 0; r < 10; ++r) attention(A);
