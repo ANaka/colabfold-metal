@@ -1689,18 +1689,36 @@ METAL_FUNC void lf_attn3_body(constant AttnArgs& a, MQ mQ, int b, int h, int qa,
       _Pragma("clang loop unroll(full)")
       for (uint16_t e = 0; e < S.get_capacity(); ++e) if (S.is_valid_element(e)) S[e] = S[e] * qs + (float)Bh[e];
     } else {
-    if (a.bias) Bh.load(tB.slice(k0, qa));
-    const bool tail = k0 + KT > n;
-    _Pragma("clang loop unroll(full)")
-    for (uint16_t e = 0; e < S.get_capacity(); ++e)
-      if (S.is_valid_element(e)) {
-        float v = S[e] * qs + (a.bias ? (float)Bh[e] : 0.f);
-        if (tail || a.mask) {
-          const int k = k0 + S.get_multidimensional_index(e)[0];
-          if (k >= n) v = -INFINITY;
-          else if (a.mask && !(a.mask[bq * a.maskB + (long)k * a.maskK] > 0.f)) v += -1e9f;
-        }
-        S[e] = v;
+      if (a.bias) Bh.load(tB.slice(k0, qa));
+      const bool tail = k0 + KT > n;
+      // Test for a mask once per tile. Keep key bounds checks on the final partial tile.
+      if (!tail && a.mask) {
+        _Pragma("clang loop unroll(full)")
+        for (uint16_t e = 0; e < S.get_capacity(); ++e)
+          if (S.is_valid_element(e)) {
+            float v = S[e] * qs + (a.bias ? (float)Bh[e] : 0.f);
+            const int k = k0 + S.get_multidimensional_index(e)[0];
+            if (!(a.mask[bq * a.maskB + (long)k * a.maskK] > 0.f)) v += -1e9f;
+            S[e] = v;
+          }
+      } else if (a.mask) {
+        _Pragma("clang loop unroll(full)")
+        for (uint16_t e = 0; e < S.get_capacity(); ++e)
+          if (S.is_valid_element(e)) {
+            float v = S[e] * qs + (a.bias ? (float)Bh[e] : 0.f);
+            const int k = k0 + S.get_multidimensional_index(e)[0];
+            if (k >= n) v = -INFINITY;
+            else if (!(a.mask[bq * a.maskB + (long)k * a.maskK] > 0.f)) v += -1e9f;
+            S[e] = v;
+          }
+      } else {
+        _Pragma("clang loop unroll(full)")
+        for (uint16_t e = 0; e < S.get_capacity(); ++e)
+          if (S.is_valid_element(e)) {
+            float v = S[e] * qs + (a.bias ? (float)Bh[e] : 0.f);
+            if (tail && k0 + S.get_multidimensional_index(e)[0] >= n) v = -INFINITY;
+            S[e] = v;
+          }
       }
     }
     reduce_rows(S, R, reduction_operation::max, -INFINITY);

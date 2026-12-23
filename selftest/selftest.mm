@@ -685,6 +685,32 @@ int main() {
   }
 
   printf("attention\n");
+  // A mask in [key][row] order, with no key padding. Each row keeps one key in
+  // the first 64 and one in the partial tile. Zero logits and gates give (v0 + v1) / 4.
+  {
+    const int B = 2, n = 97, D = 64;
+    std::vector<half> x(B * n * 4 * D, 0);
+    std::vector<float> mask(n * 3, 0.f);
+    std::vector<double> ref(B * n * D);
+    for (int b = 0; b < B; ++b) {
+      const int first = b ? 63 : 0, last = b ? 64 : n - 1;
+      mask[first * 3 + b + 1] = mask[last * 3 + b + 1] = 1.f;
+      for (int k = 0; k < n; ++k)
+        for (int d = 0; d < D; ++d) {
+          x[((b * n + k) * 4 + 2) * D + d] = k == first ? 2 + 2 * b : k == last ? 10 + 2 * b : -2;
+          ref[(b * n + k) * D + d] = 3 + b;
+        }
+    }
+    auto dx = uploadNew(x.data(), x.size());
+    auto dm = uploadNew(mask.data(), mask.size());
+    auto out = allocT<half>(ref.size());
+    Attention A{}; A.qkvg = dx; A.out = out; A.n = n; A.heads = 1; A.D = D; A.rows = B; A.scale = 0.125f;
+    A.mask = dm; A.r0 = 1; A.maskB = 1; A.maskK = 3;
+    attention(A);
+    auto h = download(out, ref.size());
+    report("strided mask across full and partial key tiles", relRms(ref, std::vector<float>(h.begin(), h.end())), 5e-3);
+    release(dx); release(dm); release(out);
+  }
   for (auto cfg : std::vector<std::tuple<int, int, int, int, bool, bool, bool>>{
          {3, 37, 4, 32, true, false, false}, {2, 70, 8, 8, false, true, false}, {2, 130, 2, 16, true, true, false},
          {3, 37, 4, 32, true, true, true}, {1, 261, 16, 48, true, false, false}, {2, 64, 4, 64, false, false, false},
