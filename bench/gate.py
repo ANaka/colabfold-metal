@@ -17,6 +17,7 @@ Baselines: bench/bench-baseline.<chip>-<GPU cores>c.json - speed differs between
 the answer gates a chip without its own file is not held to anyone's: it prints NEW, and --write records it.
 """
 import json
+import math
 import os
 import re
 import subprocess
@@ -39,16 +40,33 @@ def gpu_cores():
     return m.group(1) if m else "unknown"
 
 
-def times(bench, shape):
+def times(bench, shape, base):
     out, rows, k, arms = shape
+    label = f"{out}x{rows}x{k}"
+    requested = set(arms.split(","))
     best = {}
-    for _ in range(3):
+    for run in range(1, 4):
         p = subprocess.run([bench, str(out), str(rows), str(k), arms, "hhh", "7"], capture_output=True, text=True)
         if p.returncode:
             sys.exit(f"cf-bench {out} {rows} {k} {arms} failed:\n{p.stderr}")
-        for arm, ms in re.findall(r"^\s+(\w+)\s+([\d.]+) ms", p.stdout, re.M):
-            best[arm] = min(best.get(arm, float("inf")), float(ms))
-    return {f"{out}x{rows}x{k} {arm}": ms for arm, ms in best.items()}
+        # A successful process can still omit a timing. Check each run before taking the best.
+        results = re.findall(r"^[ \t]*(\w+)[ \t]+(?:(\d+(?:\.\d+)?) ms\b|not taken here[ \t]*$)", p.stdout, re.M)
+        if len(results) != len(requested) or {arm for arm, _ in results} != requested:
+            sys.exit(f"cf-bench {label} run {run} expected one result per arm ({arms})\n{p.stdout}")
+        sample = {}
+        for arm, value in results:
+            key = f"{label} {arm}"
+            if arm == "ext" and not value and key not in base:  # M1/M2 explicitly skip ext
+                continue
+            ms = float(value or 0)
+            if not math.isfinite(ms) or ms <= 0:
+                sys.exit(f"cf-bench {key} run {run} has no valid timing\n{p.stdout}")
+            sample[key] = ms
+        if run > 1 and sample.keys() != best.keys():
+            sys.exit(f"cf-bench {label} changed which arms ran on run {run}")
+        for key, ms in sample.items():
+            best[key] = min(best.get(key, ms), ms)
+    return best
 
 
 def main():
@@ -61,7 +79,7 @@ def main():
     base = json.load(open(path)) if os.path.exists(path) else {}
     measured, failures = {}, 0
     for shape in SHAPES:
-        for key, ms in times(bench, shape).items():
+        for key, ms in times(bench, shape, base).items():
             measured[key] = ms
             if key not in base:
                 verdict = "NEW (no baseline)"
