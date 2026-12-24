@@ -44,6 +44,8 @@ static int attnBench(int argc, char** argv) {
   for (int round = 0; round < 7; ++round)
     for (size_t k = 0; k < arms.size(); ++k) {
       A.biasStride = bs; A.biasPadInf = (arms[k] & 2) != 0;
+      // An unwritten element must not inherit a valid result from the previous arm.
+      if (round == 0) fill(dout, 0xff, (size_t)rows * n * W * sizeof(*dout));
       attention(A); sync();
       if (round == 0) {
         std::vector<half> o = download(dout, (size_t)rows * n * W);
